@@ -42,11 +42,12 @@ final class PdfEditor implements Closeable {
     }
     static final class TextRun {
         final int ordinal;
+        final Map<Integer,Float> shifts=new LinkedHashMap<>();
         final String text;
         final RectF bounds;
         final float baselineX, baselineY, fontSize, adjustment;
         TextRun(int o, String t, RectF b, float x, float y, float s, float a) {
-            ordinal=o; text=t; bounds=b; baselineX=x; baselineY=y;
+            ordinal=o; shifts.put(o,a); text=t; bounds=b; baselineX=x; baselineY=y;
             fontSize=s; adjustment=a;
         }
     }
@@ -153,12 +154,41 @@ final class PdfEditor implements Closeable {
                     RunStripper stripper=new RunStripper(c.getWidth(),c.getHeight());
                     stripper.setStartPage(i+1);stripper.setEndPage(i+1);
                     stripper.getText(doc);
-                    runs=stripper.runs;
+                    runs=groupLines(stripper.runs,c.getWidth(),c.getHeight());
                     if(runs.isEmpty())warning="没有可安全编辑的普通文本；扫描件、复杂字形及嵌套对象暂不支持";
                 } catch(Exception e){warning="原文识别失败，仍可使用其他编辑工具";}
             }
         }
         return new Rendered(bitmap,runs,warning);
+    }
+    static List<TextRun> groupLines(List<TextRun> raw,float w,float h){
+        List<TextRun> sorted=new ArrayList<>(raw), out=new ArrayList<>();
+        sorted.sort(Comparator.comparingDouble((TextRun r)->r.baselineY).thenComparingDouble(r->r.baselineX));
+        while(!sorted.isEmpty()){
+            TextRun first=sorted.remove(0);
+            List<TextRun> line=new ArrayList<>();line.add(first);
+            for(Iterator<TextRun> it=sorted.iterator();it.hasNext();){
+                TextRun r=it.next();
+                if(Math.abs(r.baselineY-first.baselineY)*h<=Math.max(1.5f,first.fontSize*.25f)
+                    &&Math.abs(r.fontSize-first.fontSize)<=Math.max(1,first.fontSize*.25f)){
+                    line.add(r);it.remove();
+                }
+            }
+            line.sort(Comparator.comparingDouble(r->r.bounds.left));
+            TextRun current=line.get(0);
+            for(int k=1;k<line.size();k++){
+                TextRun r=line.get(k);
+                float gap=(r.bounds.left-current.bounds.right)*w;
+                if(gap>current.fontSize*1.8f||gap< -current.fontSize*.5f){out.add(current);current=r;continue;}
+                RectF b=new RectF(current.bounds);b.union(r.bounds);
+                String separator=gap>current.fontSize*.22f?" ":"";
+                TextRun merged=new TextRun(current.ordinal,current.text+separator+r.text,b,
+                    current.baselineX,current.baselineY,current.fontSize,current.adjustment);
+                merged.shifts.putAll(current.shifts);merged.shifts.putAll(r.shifts);current=merged;
+            }
+            out.add(current);
+        }
+        return out;
     }
     int rotate(int i,int angle){
         PDPage p=page(i);p.setRotation(PageMath.rotation(p.getRotation()+angle));return i;
@@ -175,6 +205,13 @@ final class PdfEditor implements Closeable {
         copy.setMediaBox(source.getMediaBox());
         copy.setCropBox(source.getCropBox());
         copy.setRotation(source.getRotation());
+        List<com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation> annotations=new ArrayList<>();
+        for(com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation a:source.getAnnotations()){
+            COSDictionary cloned=new COSDictionary(a.getCOSObject());
+            cloned.removeItem(COSName.P);
+            annotations.add(com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation.createAnnotation(cloned));
+        }
+        copy.setAnnotations(annotations);
         // Import appends. Move the imported page immediately after the original.
         if(i<count()-2){doc.getPages().remove(copy);doc.getPages().insertAfter(copy,source);}
         return i+1;
@@ -249,18 +286,92 @@ final class PdfEditor implements Closeable {
         }
         return i;
     }
-    int image(int i,Bitmap bitmap,RectF area)throws IOException{
-        PDPage p=page(i);Visual v=new Visual(p);
-        float aw=area.width()*v.w,ah=area.height()*v.h;
-        float factor=Math.min(aw/bitmap.getWidth(),ah/bitmap.getHeight());
-        float w=bitmap.getWidth()*factor,h=bitmap.getHeight()*factor;
-        try(PDPageContentStream cs=append(p)){
-            cs.saveGraphicsState();cs.transform(v.matrix);
-            cs.drawImage(LosslessFactory.createFromImage(doc,bitmap),
-                v.x(area.left)+(aw-w)/2,v.y(area.bottom)+(ah-h)/2,w,h);
-            cs.restoreGraphicsState();
+    static final class ImageItem {
+        final String id; final RectF area; final float angle;
+        ImageItem(String id,RectF area,float angle){this.id=id;this.area=area;this.angle=angle;}
+    }
+    private static final COSName PF_IMAGE=COSName.getPDFName("PaperFlowImage");
+    private static final COSName PF_AREA=COSName.getPDFName("PaperFlowArea");
+    private static final COSName PF_ANGLE=COSName.getPDFName("PaperFlowAngle");
+    private static final COSName PF_GEOMETRY=COSName.getPDFName("PaperFlowGeometry");
+    private static final COSName PF_DATA=COSName.getPDFName("PaperFlowData");
+    List<ImageItem> images(int i)throws IOException{
+        List<ImageItem> list=new ArrayList<>();
+        for(com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation a:page(i).getAnnotations()){
+            COSDictionary d=a.getCOSObject();String id=d.getString(PF_IMAGE);
+            COSBase raw=d.getDictionaryObject(PF_AREA);
+            if(id==null||!(raw instanceof COSArray))continue;
+            COSArray ar=(COSArray)raw;if(ar.size()!=4)continue;
+            RectF bounds=new RectF(((COSNumber)ar.getObject(0)).floatValue(),((COSNumber)ar.getObject(1)).floatValue(),((COSNumber)ar.getObject(2)).floatValue(),((COSNumber)ar.getObject(3)).floatValue());
+            float angle=d.getFloat(PF_ANGLE,0);
+            COSBase geometry=d.getDictionaryObject(PF_GEOMETRY);
+            if(geometry instanceof COSArray && ((COSArray)geometry).size()==5){
+                COSArray g=(COSArray)geometry;
+                float[] n=new float[5];for(int k=0;k<5;k++)n[k]=((COSNumber)g.getObject(k)).floatValue();
+                PDPage p=page(i);PDRectangle crop=p.getCropBox();Visual v=new Visual(p);
+                float x=(n[0]-crop.getLowerLeftX())/crop.getWidth(),y=(n[1]-crop.getLowerLeftY())/crop.getHeight();
+                float u=x,z=1-y;int rot=PageMath.rotation(p.getRotation());
+                if(rot==90){u=y;z=x;}else if(rot==180){u=1-x;z=y;}else if(rot==270){u=1-y;z=1-x;}
+                float hw=n[2]/v.w/2,hh=n[3]/v.h/2;
+                bounds=new RectF(u-hw,z-hh,u+hw,z+hh);angle=n[4]+rot;
+            }
+            list.add(new ImageItem(id,bounds,angle));
         }
-        return i;
+        return list;
+    }
+    int image(int i,Bitmap bitmap,RectF area)throws IOException{
+        Visual v=new Visual(page(i));
+        float factor=Math.min(area.width()*v.w/bitmap.getWidth(),area.height()*v.h/bitmap.getHeight());
+        float w=bitmap.getWidth()*factor/v.w,h=bitmap.getHeight()*factor/v.h;
+        RectF fit=new RectF(area.centerX()-w/2,area.centerY()-h/2,area.centerX()+w/2,area.centerY()+h/2);
+        com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationRubberStamp a=
+            new com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationRubberStamp();
+        a.getCOSObject().setString(PF_IMAGE,UUID.randomUUID().toString());
+        a.getCOSObject().setItem(PF_DATA,LosslessFactory.createFromImage(doc,bitmap).getCOSObject());
+        a.setPrinted(true);
+        List<com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation> annotations=page(i).getAnnotations();
+        annotations.add(a);page(i).setAnnotations(annotations);
+        updateImage(i,a,fit,0);return i;
+    }
+    int editImage(int i,String id,RectF area,float angle,boolean delete)throws IOException{
+        List<com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation> list=page(i).getAnnotations();
+        for(int k=0;k<list.size();k++){
+            com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation a=list.get(k);
+            if(id.equals(a.getCOSObject().getString(PF_IMAGE))){
+                if(delete){list.remove(k);page(i).setAnnotations(list);}else updateImage(i,a,area,angle);return i;
+            }
+        }
+        throw new IOException("图片已改变，请重新选择");
+    }
+    private void updateImage(int i,com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation a,
+            RectF area,float angle)throws IOException{
+        PDPage p=page(i);Visual v=new Visual(p);
+        float w=area.width()*v.w,h=area.height()*v.h;
+        float theta=(float)Math.toRadians(-angle+PageMath.rotation(p.getRotation()));
+        float co=(float)Math.cos(theta),si=(float)Math.sin(theta);
+        float bw=Math.abs(co)*w+Math.abs(si)*h,bh=Math.abs(si)*w+Math.abs(co)*h;
+        float[] center=PageMath.toPdf(area.centerX(),area.centerY(),p.getCropBox().getLowerLeftX(),
+            p.getCropBox().getLowerLeftY(),p.getCropBox().getWidth(),p.getCropBox().getHeight(),p.getRotation());
+        a.setRectangle(new PDRectangle(center[0]-bw/2,center[1]-bh/2,bw,bh));
+        COSDictionary d=a.getCOSObject();COSArray ar=new COSArray();
+        for(float n:new float[]{area.left,area.top,area.right,area.bottom})ar.add(new COSFloat(n));
+        d.setItem(PF_AREA,ar);d.setFloat(PF_ANGLE,angle);
+        COSArray geometry=new COSArray();
+        for(float n:new float[]{center[0],center[1],w,h,angle-PageMath.rotation(p.getRotation())})geometry.add(new COSFloat(n));
+        d.setItem(PF_GEOMETRY,geometry);
+        com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject image=
+            new com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject(
+                new PDStream((COSStream)d.getDictionaryObject(PF_DATA)),null);
+        com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream ap=
+            new com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream(doc);
+        ap.setResources(new PDResources());ap.setBBox(new PDRectangle(bw,bh));
+        try(PDPageContentStream cs=new PDPageContentStream(doc,ap)){
+            cs.transform(new Matrix(co,si,-si,co,bw/2,bh/2));
+            cs.drawImage(image,-w/2,-h/2,w,h);
+        }
+        com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceDictionary appearance=
+            new com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceDictionary();
+        appearance.setNormalAppearance(ap);a.setAppearance(appearance);
     }
     int text(int i,float u,float baselineV,String text,float size,int color)throws IOException{
         PDPage p=page(i);Visual v=new Visual(p);
@@ -327,19 +438,19 @@ final class PdfEditor implements Closeable {
         PDPage p=page(i);
         PDFStreamParser parser=new PDFStreamParser(p);parser.parse();
         List<Object> result=new ArrayList<>(), operands=new ArrayList<>();
-        int ordinal=0;boolean found=false;
+        int ordinal=0,found=0;
         for(Object token:parser.getTokens()){
             if(token instanceof Operator){
                 Operator op=(Operator)token;String name=op.getName();
-                if(("Tj".equals(name)||"TJ".equals(name))&&ordinal++==run.ordinal){
-                    COSArray shift=new COSArray();shift.add(new COSFloat(run.adjustment));
-                    result.add(shift);result.add(Operator.getOperator("TJ"));found=true;
+                if(("Tj".equals(name)||"TJ".equals(name))&&run.shifts.containsKey(ordinal++)){
+                    COSArray shift=new COSArray();shift.add(new COSFloat(run.shifts.get(ordinal-1)));
+                    result.add(shift);result.add(Operator.getOperator("TJ"));found++;
                 }else{result.addAll(operands);result.add(op);}
                 operands.clear();
             }else operands.add(token);
         }
         result.addAll(operands);
-        if(!found)throw new IOException("原文已改变，请重新选择");
+        if(found!=run.shifts.size())throw new IOException("原文已改变，请重新选择");
         PDStream stream=new PDStream(doc);
         try(OutputStream out=stream.createOutputStream(COSName.FLATE_DECODE)){
             new ContentStreamWriter(out).writeTokens(result);
