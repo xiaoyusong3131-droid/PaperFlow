@@ -1,10 +1,30 @@
-# PaperFlow 1.8 · PDF 编辑器（Android 原生工程）
+# PaperFlow 1.9 · PDF 编辑器（Android 原生工程）
 
 PaperFlow 是一个 Java 原生 Android PDF 编辑器工程，界面为简体中文。
 使用 Android 系统文件选择器和 PDFBox-Android；PDF 在本地处理，不需要网络权限。
 **此交付为源码工程，不是已经编译、签名或真机验证的 APK。**
 
-## 1.8 原文字体保真
+## 1.9 原文颜色专项修复
+
+V1.8 的实际问题：PdfBox-Android 2.0.27.0 的 `LegacyPDFStreamEngine`
+默认不注册颜色操作符，因此 `PDFTextStripper` 的颜色状态可能一直是默认黑色。
+仅保存该状态并不能实现保真。V1.9 在原文提取前注册全部 12 个颜色操作符，
+以及描边参数和渲染意图操作符；原有 `q/Q`、`gs` 状态栈仍由 PDFBox 处理。
+捕获文字显示指令之前的绘制状态，保留真实色彩空间、分量、填充/描边颜色和透明度。
+解析失败时拒绝以猜测颜色替换原文。
+
+- `TextPaintOperators.java`：注册颜色解析器、校验操作数、阻止颜色读取失败后继续替换。
+- `OriginalFontStyle.java`：保留原始颜色、透明度及渲染意图；新捕获保存 ColorVerified 标识。
+- 原文编辑弹窗显示实际识别的 RGB 预览色值；V1.8 及更早保存的替换块明确提示颜色可能已丢失。
+- 已加入真实 PDF 的 Android 模拟器颜色测试，直接检查预设 PDF 颜色分量和实际渲染像素。
+  测试覆盖灰度、RGB、CMYK、显式色彩空间、透明度、描边、混合填充描边、状态恢复、
+  相邻不同颜色、撤销/重做、导出重开及再次编辑。
+- GitHub Actions 在上传 APK 之前必须通过专项模拟器测试。测试报告单独上传。
+  模拟器启动失败或测试失败时不会上传 APK；可在 Actions 日志中定位失败步骤。
+- 已经被旧版本改成黑色的文字无法自动推断原色；请从未经修改的原始 PDF 重新编辑。
+  特殊图案、软蒙版、非普通混合模式、特殊印刷状态等无法保真时拒绝替换。
+
+## 1.8 原文字体保真（历史）
 
 - 原文替换直接使用原 PDF 的字体资源及原字符编码；优先复用原始字形编码和 ToUnicode 反向映射，并校验字形存在性。不会默认改用 Helvetica 或 Android 系统字形。
 - 保留原字体（含粗体、斜体等字体资源）、实际字号、文字变换矩阵、颜色空间及色值、字符/单词间距、已有字对的 TJ 间距、普通填充/描边模式及透明度。
@@ -115,10 +135,10 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
    （Windows 使用 `gradlew.bat`）。
 
 6. 调试 APK 的预期路径：
-   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.8（versionCode 9）。
+   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.9（versionCode 10）。
    可通过 Android Studio Run 安装到连接的手机/模拟器，或手动安装调试 APK。
 
-也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.8**。
+也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.9**。
 工程内附 `.github/workflows/main.yml`，配置了 JDK、SDK、Gradle、单元测试和 APK 构建。
 该工作流需要提交到用户自己的 GitHub 仓库后运行；当前未能访问用户仓库，也未执行远程构建。
 

@@ -338,6 +338,8 @@ public class PdfEditorDeviceTest {
             PdfEditor.TextRun original=findText(editor,0,"Original bold");
             PdfEditor.TextRun normal=findText(editor,0,"Normal");
             assertNotNull(original.style);assertNotNull(normal.style);
+            assertEquals(0xff205890,original.color);
+            assertTrue(original.style.colorVerified);
             assertFalse(original.style.same(normal.style));
             // A drawing-tool color must not override the original's color.
             editor.change(0,()->editor.replace(0,original,"Edited bold\nAgain",0xffff0000));
@@ -351,6 +353,7 @@ public class PdfEditorDeviceTest {
                 final java.util.List<Integer> colors=new java.util.ArrayList<>();
                 final java.util.List<float[]> matrices=new java.util.ArrayList<>();
                 PDFTextStripper stripper=new PDFTextStripper(){
+                    { TextPaintOperators.install(this); }
                     @Override protected void processTextPosition(com.tom_roush.pdfbox.text.TextPosition p){
                         if(p.getFont().getName().contains("BoldOblique")){
                             fonts.add(p.getFont().getName());

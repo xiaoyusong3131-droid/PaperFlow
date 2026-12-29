@@ -689,7 +689,11 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     private void originalTextDialog(PdfEditor.TextRun original){
         LinearLayout box=dialogBox();
         String styleNote=original.style!=null?
-            "原字体："+original.style.fontName+"\n自动保留字体、字号、颜色和字形比例。"+
+            "原字体："+original.style.fontName+
+                (original.style.colorVerified?
+                    "\n已读取原文颜色 "+String.format(java.util.Locale.ROOT,"#%06X",original.color&0xffffff)+
+                    "（RGB 预览）；保留原色彩空间、色值及透明度。":
+                    "\n此文字由 V1.8 或更早版本替换，原颜色可能已丢失。建议从未修改的 PDF 重新编辑。")+
                 (original.style.embedded?"":"\n原 PDF 未嵌入该字体，不同阅读器的显示可能不同。"):
             original.legacyStyle?"旧版已替换文字：原字体数据已丢失，沿用旧版绘制方式。":
                 "此段字体或绘制样式无法完整识别，保真替换可能不可用。";

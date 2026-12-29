@@ -20,6 +20,7 @@ import com.tom_roush.pdfbox.pdmodel.font.PDType1Font;
 import com.tom_roush.pdfbox.pdmodel.font.PDType3Font;
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDTextState;
+import com.tom_roush.pdfbox.pdmodel.graphics.state.PDGraphicsState;
 import com.tom_roush.pdfbox.rendering.ImageType;
 import com.tom_roush.pdfbox.rendering.PDFRenderer;
 import com.tom_roush.pdfbox.text.PDFTextStripper;
@@ -212,9 +213,9 @@ final class PdfEditor implements Closeable {
                             for(TextRun run:stripper.runs)
                                 if(!blocks.ordinals.contains(run.ordinal))raw.add(run);
                             runs.addAll(groupLines(raw,c.getWidth(),c.getHeight()));
-                        }catch(Exception e){warning="部分原文识别失败，仍可编辑已保存的文本框";}
+                        }catch(Exception e){warning="原文颜色或绘制状态识别失败，已停用本页原文替换以防止色差";}
                         runs.addAll(blocks.runs);
-                        if(runs.isEmpty())warning="没有可安全编辑的普通文本；扫描件、复杂字形及嵌套对象暂不支持";
+                        if(runs.isEmpty()&&warning==null)warning="没有可安全编辑的普通文本；扫描件、复杂字形及嵌套对象暂不支持";
                     } catch(Exception e){warning="原文识别失败，仍可使用其他编辑工具";}
                 }
             }
@@ -751,18 +752,33 @@ final class PdfEditor implements Closeable {
         final List<TextRun> runs=new ArrayList<>();
         int depth=0,ordinal=0;
         List<TextPosition> capture;
-        RunStripper(float w,float h)throws IOException{this.w=w;this.h=h;}
+        RunStripper(float w,float h)throws IOException{
+            this.w=w;this.h=h;
+            TextPaintOperators.install(this);
+        }
+        @Override protected void operatorException(Operator op,List<COSBase> operands,IOException error)throws IOException{
+            if(TextPaintOperators.critical(op.getName()))
+                throw new IOException("原文颜色或绘制状态解析失败："+op.getName(),error);
+            super.operatorException(op,operands,error);
+        }
+        @Override protected void unsupportedOperator(Operator op,List<COSBase> operands)throws IOException{
+            if(TextPaintOperators.critical(op.getName()))
+                throw new IOException("缺少原文绘制指令解析器："+op.getName());
+            super.unsupportedOperator(op,operands);
+        }
         @Override protected void processTextPosition(TextPosition pos){
             if(capture!=null)capture.add(pos);
             super.processTextPosition(pos);
         }
         @Override protected void processOperator(Operator op,List<COSBase> operands)throws IOException{
             boolean top=depth==0;
+            if(top)TextPaintOperators.validate(this,op,operands);
             boolean target=top&&("Tj".equals(op.getName())||"TJ".equals(op.getName()));
             int index=target?ordinal++:-1;
             Matrix m=target?getTextMatrix():null;
             float x=0,y=0,a=0,b=0,denom=0;
-            boolean eligible=false;int color=0xff26354d;
+            boolean eligible=false;int color=0;
+            PDGraphicsState paintState=null;
             if(m!=null){
                 PDTextState state=getGraphicsState().getTextState();
                 PDFont f=state.getFont();
@@ -772,10 +788,18 @@ final class PdfEditor implements Closeable {
                     &&a*a+b*b>0.00001f&&!state.getRenderingMode().isClip()
                     &&(state.getRenderingMode().isFill()||state.getRenderingMode().isStroke());
                 if(eligible)try{
+                    // Snapshot before Tj/TJ, not after a later paint instruction.
+                    // RGB is only a UI preview; actual components are saved below.
+                    PDGraphicsState snapshot=getGraphicsState().clone();
                     color=0xff000000|(state.getRenderingMode().isFill()?
-                        getGraphicsState().getNonStrokingColor().toRGB():
-                        getGraphicsState().getStrokingColor().toRGB());
-                }catch(IOException|RuntimeException ignored){}
+                        snapshot.getNonStrokingColor().toRGB():
+                        snapshot.getStrokingColor().toRGB());
+                    paintState=snapshot;
+                }catch(IOException|RuntimeException ignored){
+                    // No fallback black/gray. A run without a reliable paint
+                    // snapshot cannot be replaced in fidelity mode.
+                    paintState=null;
+                }
             }
             if(eligible)capture=new ArrayList<>();
             depth++;
@@ -789,12 +813,13 @@ final class PdfEditor implements Closeable {
                         float advance=((after.getTranslateX()-x)*a+
                             (after.getTranslateY()-y)*b)/(a*a+b*b);
                         float shift=-1000f*advance/denom;
-                        addRun(index,positions,shift,color,operands);
+                        addRun(index,positions,shift,color,operands,paintState);
                     }
                 }
             }
         }
-        void addRun(int index,List<TextPosition> ps,float shift,int color,List<COSBase> operands){
+        void addRun(int index,List<TextPosition> ps,float shift,int color,List<COSBase> operands,
+                    PDGraphicsState paintState){
             if(!Float.isFinite(shift))return;
             StringBuilder text=new StringBuilder();RectF bounds=null;
             TextPosition first=ps.get(0);
@@ -818,8 +843,9 @@ final class PdfEditor implements Closeable {
             if(!Float.isFinite(size)||size<=0)return;
             TextRun run=new TextRun(index,text.toString(),bounds,first.getX()/w,
                 first.getY()/h,size,shift,color);
-            try{run.style=OriginalFontStyle.capture(getResources(),getGraphicsState(),tm,size,operands,ps);}
-            catch(IOException|RuntimeException ignored){}
+            if(paintState!=null)try{
+                run.style=OriginalFontStyle.capture(getResources(),paintState,tm,size,operands,ps);
+            }catch(IOException|RuntimeException ignored){}
             runs.add(run);
         }
     }

@@ -21,6 +21,8 @@ import java.util.*;
 final class OriginalFontStyle {
     final String fontKey,fontName;
     final boolean embedded;
+    boolean colorVerified;
+    String renderingIntent;
     // normalized rendering matrix, original CTM, Tc, Tw, Tr, stroke parameters,
     // and fill/stroke opacity. Font size is the effective vertical size.
     final float[] v;
@@ -42,7 +44,9 @@ final class OriginalFontStyle {
             PDColorSpace space=color.getColorSpace();
             String name=space.getName();
             if("Pattern".equals(name))throw new IOException("图案填充文字暂不支持保真编辑");
-            if(!"DeviceGray".equals(name)&&!"DeviceRGB".equals(name)&&!"DeviceCMYK".equals(name)){
+            boolean device="DeviceGray".equals(name)||"DeviceRGB".equals(name)||"DeviceCMYK".equals(name);
+            PDColorSpace direct=device?resources.getColorSpace(key(name)):null;
+            if(direct==null||!Objects.equals(space.getCOSObject(),direct.getCOSObject())){
                 String found=null;
                 for(COSName n:resources.getColorSpaceNames()){
                     try{
@@ -56,7 +60,8 @@ final class OriginalFontStyle {
                 name=found;
             }
             float[] a=color.getComponents();
-            if(a.length==0||a.length>32||!finite(a))throw new IOException("原文字颜色无法识别");
+            if(a.length==0||a.length>32||a.length!=space.getNumberOfComponents()||!finite(a))
+                throw new IOException("原文字颜色无法识别");
             return new ColorSpec(name,a);
         }
         boolean same(ColorSpec o){
@@ -75,9 +80,9 @@ final class OriginalFontStyle {
             return s==null||a==null||a.length==0?null:new ColorSpec(s,a);
         }
         void draw(PDResources resources,List<Object> out,boolean stroke)throws IOException{
-            if(!"DeviceGray".equals(space)&&!"DeviceRGB".equals(space)&&!"DeviceCMYK".equals(space)
-                &&resources.getColorSpace(key(space))==null)
-                throw new IOException("原文字颜色空间已丢失，请重新打开原始 PDF");
+            PDColorSpace actual=resources.getColorSpace(key(space));
+            if(actual==null||actual.getNumberOfComponents()!=values.length)
+                throw new IOException("原文字颜色空间已丢失或改变，请重新打开原始 PDF");
             // Use the original color space and component values, not an 8-bit RGB conversion.
             op(out,stroke?"CS":"cs",key(space));
             for(float n:values)out.add(new COSFloat(n));
@@ -89,7 +94,10 @@ final class OriginalFontStyle {
         if(resources==null||g==null||tm==null||size<=0)return null;
         PDTextState ts=g.getTextState();PDFont font=ts.getFont();
         if(font==null||font instanceof PDType3Font||font.isVertical()||font.isDamaged())return null;
-        if(g.getSoftMask()!=null||g.getBlendMode()!=BlendMode.NORMAL)return null;
+        if(g.getSoftMask()!=null||g.getBlendMode()!=BlendMode.NORMAL||
+           g.isOverprint()||g.isNonStrokingOverprint()||g.isAlphaSource())return null;
+        COSBase transfer=g.getTransfer();
+        if(transfer!=null&&!key("Identity").equals(transfer)&&!key("Default").equals(transfer))return null;
         String name=null;
         COSBase fonts=resources.getCOSObject().getDictionaryObject(COSName.FONT);
         if(fonts instanceof COSDictionary){
@@ -120,13 +128,25 @@ final class OriginalFontStyle {
         ColorSpec fill=ColorSpec.capture(resources,g.getNonStrokingColor());
         ColorSpec stroke=ColorSpec.capture(resources,g.getStrokingColor());
         OriginalFontStyle style=new OriginalFontStyle(name,font.getName(),font.isEmbedded(),values,fill,stroke,dash);
+        style.colorVerified=true;
+        if(g.getRenderingIntent()!=null){
+            // PDFBox's enum names map to the PDF names used by the ri operator.
+            switch(g.getRenderingIntent().name()){
+                case "ABSOLUTE_COLORIMETRIC":style.renderingIntent="AbsoluteColorimetric";break;
+                case "RELATIVE_COLORIMETRIC":style.renderingIntent="RelativeColorimetric";break;
+                case "SATURATION":style.renderingIntent="Saturation";break;
+                case "PERCEPTUAL":style.renderingIntent="Perceptual";break;
+                default:return null;
+            }
+        }
         style.remember(font,operands);
         style.rememberSpacing(font,positions,size);
         return style;
     }
     boolean same(OriginalFontStyle o){
         if(o==null||!fontKey.equals(o.fontKey)||!fontName.equals(o.fontName)||
-            embedded!=o.embedded||!fill.same(o.fill)||!stroke.same(o.stroke)||
+            embedded!=o.embedded||colorVerified!=o.colorVerified||
+            !Objects.equals(renderingIntent,o.renderingIntent)||!fill.same(o.fill)||!stroke.same(o.stroke)||
             !Arrays.equals(dash,o.dash))return false;
         for(int i=0;i<v.length;i++)if(Math.abs(v[i]-o.v[i])>1e-5f*Math.max(1,Math.abs(v[i])))return false;
         return true;
@@ -177,6 +197,8 @@ final class OriginalFontStyle {
         COSDictionary d=new COSDictionary();
         d.setString(key("FontKey"),fontKey);d.setString(key("FontName"),fontName);
         d.setBoolean(key("Embedded"),embedded);d.setItem(key("Values"),array(v));
+        d.setBoolean(key("ColorVerified"),colorVerified);
+        if(renderingIntent!=null)d.setString(key("RenderingIntent"),renderingIntent);
         d.setItem(key("Fill"),fill.save());d.setItem(key("Stroke"),stroke.save());
         d.setItem(key("Dash"),array(dash));
         COSArray map=new COSArray();
@@ -202,6 +224,10 @@ final class OriginalFontStyle {
            v[0]<=0||v[3]<=0||Math.abs(v[4]*v[7]-v[5]*v[6])<1e-8f||
            v[10]<0||v[10]>2||v[16]<0||v[16]>1||v[17]<0||v[17]>1)return null;
         OriginalFontStyle s=new OriginalFontStyle(k,name,d.getBoolean(key("Embedded"),false),v,fill,stroke,dash);
+        s.colorVerified=d.getBoolean(key("ColorVerified"),false);
+        s.renderingIntent=d.getString(key("RenderingIntent"));
+        if(s.renderingIntent!=null&&!Arrays.asList("AbsoluteColorimetric","RelativeColorimetric",
+            "Saturation","Perceptual").contains(s.renderingIntent))return null;
         COSBase rawMap=d.getDictionaryObject(key("Glyphs"));
         if(rawMap instanceof COSArray){
             COSArray a=(COSArray)rawMap;
@@ -343,6 +369,7 @@ final class OriginalFontStyle {
         // Keep the original CTM's linear part so stroked/synthetic-bold text
         // uses the original stroke width and join geometry.
         nums(out,"cm",v[4],v[5],v[6],v[7],0,0);
+        if(renderingIntent!=null)op(out,"ri",key(renderingIntent));
         fill.draw(resources,out,false);stroke.draw(resources,out,true);
         if(v[16]!=1||v[17]!=1){
             PDExtendedGraphicsState gs=new PDExtendedGraphicsState();
