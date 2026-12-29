@@ -1,10 +1,24 @@
-# PaperFlow 1.10 · PDF 编辑器（Android 原生工程）
+# PaperFlow 1.11 · PDF 编辑器（Android 原生工程）
 
 PaperFlow 是一个 Java 原生 Android PDF 编辑器工程，界面为简体中文。
 使用 Android 系统文件选择器和 PDFBox-Android；PDF 在本地处理，不需要网络权限。
 **此交付为源码工程，不是已经编译、签名或真机验证的 APK。**
 
-## 1.10 CMYK 色彩空间修复
+## 1.11 PdfBox-Android CMYK 编译兼容修复
+
+- V1.10 的 GitHub 编译日志明确显示，PdfBox-Android 2.0.27.0 中不存在 `PDDeviceCMYK` 类。
+  该移植版 `PDColorSpace.create()` 源码把 `/DeviceCMYK` 支持注释掉，并回退为 DeviceRGB。
+- 新增应用内 `PaperFlowDeviceCMYK`，继承库中实际存在的 `PDColorSpace`，提供四分量、
+  初始黑色、默认 decode、RGB 预览转换，并把 COS 对象标识为 `/DeviceCMYK`。
+- `k/K` 与 `cs/CS` 文本状态解析器改用该兼容类，不再引用缺失的 `PDDeviceCMYK`。
+- 原文样式捕获识别兼容类并保存四个 CMYK 原始分量；导出继续写原生 PDF `k/K` 指令。
+- 不依赖修改第三方 AAR 或新增 Maven 依赖。
+- 新增兼容类分量/转换断言和设备端状态测试，原有 CMYK、RGB、灰度、透明度、像素、
+  撤销/重做、导出重开测试继续保留。
+- 兼容类只用于文字颜色状态；PdfBox-Android 原有 CMYK 图像解码能力仍不完整，
+  不会假称支持 CMYK 位图色彩管理。
+
+## 1.10 CMYK 色彩空间修复（历史）
 
 - 最新模拟器日志确认：APK 编译成功，7 项颜色测试中 6 项通过；唯一失败为
   `directCmykFillAndStroke`，预期 DeviceCMYK、实际 DeviceRGB。
@@ -151,10 +165,10 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
    （Windows 使用 `gradlew.bat`）。
 
 6. 调试 APK 的预期路径：
-   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.10（versionCode 11）。
+   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.11（versionCode 12）。
    可通过 Android Studio Run 安装到连接的手机/模拟器，或手动安装调试 APK。
 
-也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.10 (CMYK fix + diagnostics)**。
+也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.11 (CMYK compatibility fix)**。
 工程内附 `.github/workflows/main.yml`，配置了 JDK、SDK、Gradle、单元测试和 APK 构建。
 该工作流需要提交到用户自己的 GitHub 仓库后运行；当前未能访问用户仓库，也未执行远程构建。
 
@@ -194,7 +208,7 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
 当前交付环境没有 Android SDK、Gradle 或 Android 模拟器，因此没有完成 Android
 依赖解析、完整类型检查、APK 编译、安装或真机 UI 测试。
 
-本次实际完成：25 个 Java 文件的 JDK 语法解析、3 个 XML 文件解析，以及
+本次实际完成：26 个 Java 文件的 JDK 语法解析、3 个 XML 文件解析，以及
 21,603 次原有独立 Java 断言、72,010 次图片手势几何断言、30,012 次原文字号、宽度及矩阵断言、48,022 次多行布局与移动边界断言。
 这些断言不涉及 Android UI、PDFBox 依赖或 APK 编译。
 设备端回滚、页序、图片像素、手势、实际 PDF 小数字号和边距替换测试尚未执行。

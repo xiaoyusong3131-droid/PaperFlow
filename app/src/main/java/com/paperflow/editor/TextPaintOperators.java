@@ -8,7 +8,6 @@ import com.tom_roush.pdfbox.contentstream.operator.state.*;
 import com.tom_roush.pdfbox.cos.*;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColorSpace;
-import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceCMYK;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceGray;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB;
 import java.io.IOException;
@@ -61,12 +60,12 @@ final class TextPaintOperators {
                 components[i]=((COSNumber)operands.get(i)).floatValue();
                 if(components[i]<0||components[i]>1)throw invalid(getName());
             }
-            PDColor color=new PDColor(components,PDDeviceCMYK.INSTANCE);
+            PDColor color=new PDColor(components,PaperFlowDeviceCMYK.INSTANCE);
             if(stroking){
-                getContext().getGraphicsState().setStrokingColorSpace(PDDeviceCMYK.INSTANCE);
+                getContext().getGraphicsState().setStrokingColorSpace(PaperFlowDeviceCMYK.INSTANCE);
                 getContext().getGraphicsState().setStrokingColor(color);
             }else{
-                getContext().getGraphicsState().setNonStrokingColorSpace(PDDeviceCMYK.INSTANCE);
+                getContext().getGraphicsState().setNonStrokingColorSpace(PaperFlowDeviceCMYK.INSTANCE);
                 getContext().getGraphicsState().setNonStrokingColor(color);
             }
         }
@@ -81,7 +80,7 @@ final class TextPaintOperators {
             PDColorSpace colorSpace;
             if(COSName.DEVICEGRAY.equals(name))colorSpace=PDDeviceGray.INSTANCE;
             else if(COSName.DEVICERGB.equals(name))colorSpace=PDDeviceRGB.INSTANCE;
-            else if(COSName.DEVICECMYK.equals(name))colorSpace=PDDeviceCMYK.INSTANCE;
+            else if(COSName.DEVICECMYK.equals(name))colorSpace=PaperFlowDeviceCMYK.INSTANCE;
             else{
                 if(getContext().getResources()==null)throw invalid(getName());
                 colorSpace=getContext().getResources().getColorSpace(name);

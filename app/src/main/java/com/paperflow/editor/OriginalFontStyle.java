@@ -8,7 +8,6 @@ import com.tom_roush.pdfbox.pdmodel.PDResources;
 import com.tom_roush.pdfbox.pdmodel.font.*;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColorSpace;
-import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceCMYK;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceGray;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB;
 import com.tom_roush.pdfbox.pdmodel.graphics.state.*;
@@ -51,7 +50,7 @@ final class OriginalFontStyle {
             // Keep their actual class and never ask PDResources to resolve them.
             if(space instanceof PDDeviceGray)name="DeviceGray";
             else if(space instanceof PDDeviceRGB)name="DeviceRGB";
-            else if(space instanceof PDDeviceCMYK)name="DeviceCMYK";
+            else if(space instanceof PaperFlowDeviceCMYK)name="DeviceCMYK";
             else{
                 String found=null;
                 for(COSName n:resources.getColorSpaceNames()){

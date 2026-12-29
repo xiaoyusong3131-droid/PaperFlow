@@ -11,7 +11,6 @@ import com.tom_roush.pdfbox.pdmodel.*;
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle;
 import com.tom_roush.pdfbox.pdmodel.common.PDStream;
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font;
-import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceCMYK;
 import com.tom_roush.pdfbox.text.PDFTextStripper;
 import com.tom_roush.pdfbox.contentstream.operator.Operator;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB;
@@ -216,6 +215,19 @@ public class OriginalColorDeviceTest {
             }finally{r.recycle();}
         }
     }
+    @Test public void appCmykCompatibilitySpaceRetainsFourComponents()throws Exception{
+        PaperFlowDeviceCMYK cmyk=PaperFlowDeviceCMYK.INSTANCE;
+        assertEquals("DeviceCMYK",cmykName(cmyk));
+        assertEquals(COSName.DEVICECMYK,cmyk.getCOSObject());
+        assertEquals(4,cmyk.getNumberOfComponents());
+        assertArrayEquals(new float[]{0,1,0,1,0,1,0,1},cmyk.getDefaultDecode(8),0);
+        assertArrayEquals(new float[]{.72f,.4f,.56f},
+            cmyk.toRGB(new float[]{.1f,.5f,.3f,.2f}),.00001f);
+        assertArrayEquals(new float[]{0,0,0},cmyk.toRGB(new float[]{1,1,1,0}),0);
+        assertArrayEquals(new float[]{0,0,0},cmyk.toRGB(new float[]{0,0,0,1}),0);
+        assertEquals(4,cmyk.getInitialColor().getComponents().length);
+    }
+    private static String cmykName(PaperFlowDeviceCMYK cmyk){return cmyk.getName();}
     @Test public void cmykShorthandOperatorsSetFourComponentGraphicsState()throws Exception{
         context();
         byte[] bytes=fixture(".1 .5 .3 .2 k\n"+text("FILL",30,300,0)+
@@ -227,11 +239,11 @@ public class OriginalColorDeviceTest {
                 @Override protected void processOperator(Operator op,List<COSBase> operands)throws IOException{
                     super.processOperator(op,operands);
                     if("k".equals(op.getName())){
-                        assertTrue(getGraphicsState().getNonStrokingColor().getColorSpace() instanceof PDDeviceCMYK);
+                        assertTrue(getGraphicsState().getNonStrokingColor().getColorSpace() instanceof PaperFlowDeviceCMYK);
                         assertEquals(4,getGraphicsState().getNonStrokingColor().getComponents().length);
                         seen[0]=true;
                     }else if("K".equals(op.getName())){
-                        assertTrue(getGraphicsState().getStrokingColor().getColorSpace() instanceof PDDeviceCMYK);
+                        assertTrue(getGraphicsState().getStrokingColor().getColorSpace() instanceof PaperFlowDeviceCMYK);
                         assertEquals(4,getGraphicsState().getStrokingColor().getComponents().length);
                         seen[1]=true;
                     }
