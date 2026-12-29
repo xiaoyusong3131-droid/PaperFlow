@@ -44,6 +44,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     private String documentName="未打开文档";
     private Bitmap pendingImage;
     private String recognitionWarning;
+    private String startupStage="创建 Activity";
     private interface Done<T>{void accept(T value);}
     private static final class State{
         final int page,count;final boolean edit,undo,redo;
@@ -52,9 +53,49 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
 
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
-        PDFBoxResourceLoader.init(getApplicationContext());
-        editor=new PdfEditor(getApplicationContext());
-        buildUi();refresh();
+        try{
+            startupStage="初始化 PDF 引擎";
+            PDFBoxResourceLoader.init(getApplicationContext());
+            editor=new PdfEditor(getApplicationContext());
+            startupStage="创建应用界面";
+            buildUi();refresh();
+        }catch(Exception|LinkageError error){
+            android.util.Log.e("PaperFlowStartup","启动失败："+startupStage,error);
+            showStartupFailure(error);
+        }
+    }
+    private void showStartupFailure(Throwable error){
+        StringWriter trace=new StringWriter();
+        error.printStackTrace(new PrintWriter(trace));
+        String details="启动阶段："+startupStage+"\n"+
+            error.getClass().getName()+": "+String.valueOf(error.getMessage())+"\n\n"+trace;
+        LinearLayout screen=new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setPadding(dp(22),dp(28),dp(22),dp(20));
+        screen.setBackgroundColor(BG);
+        TextView title=text("PaperFlow 启动失败",20,INK,true);
+        screen.addView(title,lp(-1,dp(42)));
+        TextView hint=text("请复制下面的错误信息发给我，我可以据此定位问题。",13,MUTED,false);
+        screen.addView(hint,lp(-1,dp(48)));
+        ScrollView scroll=new ScrollView(this);
+        TextView log=text(details,11,INK,false);
+        log.setGravity(Gravity.TOP|Gravity.START);
+        log.setTextIsSelectable(true);
+        log.setPadding(dp(12),dp(12),dp(12),dp(12));
+        log.setBackground(rounded(PAPER,10,LINE));
+        scroll.addView(log,new ScrollView.LayoutParams(-1,-2));
+        screen.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        TextView copy=action("复制错误信息",BLUE,Color.WHITE,0,()->{
+            android.content.ClipboardManager clipboard=(android.content.ClipboardManager)
+                getSystemService(CLIPBOARD_SERVICE);
+            if(clipboard!=null){
+                clipboard.setPrimaryClip(ClipData.newPlainText("PaperFlow crash",details));
+                Toast.makeText(this,"错误信息已复制",Toast.LENGTH_SHORT).show();
+            }
+        });
+        LinearLayout.LayoutParams cp=lp(-1,dp(48));cp.topMargin=dp(14);
+        screen.addView(copy,cp);
+        setContentView(screen);
     }
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private GradientDrawable rounded(int color,float radius,int border){
@@ -83,22 +124,9 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     private void divider(LinearLayout l){View v=new View(this);v.setBackgroundColor(LINE);l.addView(v,lp(-1,dp(1)));}
     private void buildUi(){
         root=column();root.setBackgroundColor(BG);
-        if(Build.VERSION.SDK_INT>=30){
-            getWindow().setDecorFitsSystemWindows(false);
-            root.setOnApplyWindowInsetsListener((v,insets)->{
-                android.graphics.Insets i=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
-                v.setPadding(i.left,i.top,i.right,i.bottom);root.post(this::adaptLayout);return insets;
-            });
-        }
-        if(Build.VERSION.SDK_INT>=30){
-            WindowInsetsController controller=getWindow().getInsetsController();
-            if(controller!=null){
-                int appearance=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(appearance,appearance);
-            }
-        }else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|
-            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        startupStage="配置系统状态栏";
+        SystemBarCompat.configure(this,root,()->root.post(this::adaptLayout));
+        startupStage="创建界面组件";
         setContentView(root);
         root.requestApplyInsets();
 
@@ -641,8 +669,10 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         else super.onBackPressed();
     }
     @Override protected void onDestroy(){
-        destroyed=true;renderGate.invalidate();releaseImage();canvas.setPage(null,null);
-        worker.execute(()->{try{editor.close();}catch(IOException ignored){}});worker.shutdown();
+        destroyed=true;renderGate.invalidate();releaseImage();
+        if(canvas!=null)canvas.setPage(null,null);
+        if(editor!=null)worker.execute(()->{try{editor.close();}catch(IOException ignored){}});
+        worker.shutdown();
         super.onDestroy();
     }
 }

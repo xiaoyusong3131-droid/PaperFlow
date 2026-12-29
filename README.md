@@ -1,8 +1,18 @@
-# PaperFlow 1.1 · PDF 编辑器（Android 原生工程）
+# PaperFlow 1.2 · PDF 编辑器（Android 原生工程）
 
 PaperFlow 是一个 Java 原生 Android PDF 编辑器工程，界面为简体中文。
 使用 Android 系统文件选择器和 PDFBox-Android；PDF 在本地处理，不需要网络权限。
 **此交付为源码工程，不是已经编译、签名或真机验证的 APK。**
+
+## 1.2 本次修复
+
+- 将 Android 11+ 状态栏与 WindowInsets API 移入隔离的 API 30 helper，避免 Android 8.0–10 启动时加载新系统类。
+- 移除 API 27 才提供的 `windowLightNavigationBar` 主题项，改为运行时按系统版本设置。
+- 启动初始化失败时显示错误详情并提供复制按钮，方便定位剩余问题。
+- `onDestroy` 对未完成初始化的画布与 PDF 编辑器增加空值保护。
+- 更新 GitHub Actions 工作流为 `.github/workflows/main.yml`，升级 Actions 主版本并兼容两种常见仓库目录层级。
+
+本次修复针对启动阶段的系统 API 兼容风险；由于当前环境没有 Android SDK、模拟器和用户设备日志，尚不能宣称已在目标手机上验证闪退已彻底解决。
 
 ## 1.1 本次复查
 
@@ -47,12 +57,12 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
    （Windows 使用 `gradlew.bat`）。
 
 6. 调试 APK 的预期路径：
-   `app/build/outputs/apk/debug/app-debug.apk`。
+   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.2（versionCode 3）。
    可通过 Android Studio Run 安装到连接的手机/模拟器，或手动安装调试 APK。
 
 也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build Android APK**。
-工程内附 `.github/workflows/android.yml`，配置了 JDK、SDK、Gradle、单元测试和 APK 构建。
-该工作流尚未在远程执行；需要用户自己的仓库和网络环境。
+工程内附 `.github/workflows/main.yml`，配置了 JDK、SDK、Gradle、单元测试和 APK 构建。
+该工作流需要提交到用户自己的 GitHub 仓库后运行；当前未能访问用户仓库，也未执行远程构建。
 
 ## 3. 多页翻页设计
 
@@ -89,12 +99,12 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
 当前交付环境没有 Android SDK、Gradle 或 Android 模拟器，因此没有完成 Android
 依赖解析、完整类型检查、APK 编译、安装或真机 UI 测试。
 
-本次实际完成：10 个 Java 文件的 JDK 语法解析、3 个 XML 文件解析，以及
+本次实际完成：12 个 Java 文件的 JDK 语法解析、3 个 XML 文件解析，以及
 21,603 次独立 Java 断言（页码边界、旋转坐标、快速渲染令牌和布局模式）。
 这些断言不涉及 Android UI、PDFBox 依赖或 APK 编译。
 设备端新增的回滚测试和页序测试尚未执行。
 
-工程中附带 `PageMathTest`、`RenderGateTest`、`LayoutModeTest` 和 `PdfEditorDeviceTest`。
+工程中附带 `PageMathTest`、`RenderGateTest`、`LayoutModeTest`、`PdfEditorDeviceTest` 和 `MainActivityStartupTest`（启动首页冒烟测试）。
 连接 Android 设备或启动模拟器后运行：
 
 ```bash
@@ -122,7 +132,8 @@ gradle testDebugUnitTest connectedDebugAndroidTest
 - `PageMath.java`：页面索引和旋转坐标换算
 - `RenderGate.java`：异步渲染的最新请求判定
 - `LayoutMode.java`：可用屏幕空间与工具栏布局策略
+- `SystemBarCompat.java`：Android 8–15 系统栏与 Insets 兼容处理
 - `tools/`：无需 Android SDK 的独立语法与回归检查
 - `app/src/test`：纯 Java 单元测试
 - `app/src/androidTest`：Android 设备测试
-- `.github/workflows/android.yml`：可选 CI 构建配置
+- `.github/workflows/main.yml`：可选 CI 构建配置
