@@ -1,4 +1,4 @@
-name: Build PaperFlow APK v1.9
+name: Build PaperFlow APK v1.9 (CI disk fix)
 
 on:
   workflow_dispatch:
@@ -16,6 +16,18 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
+
+      - name: Free disk space for Android emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Disk space before cleanup:"
+          df -h "$HOME"
+          # These preinstalled toolchains are not used by this Java Android app.
+          # Do not delete the Android SDK, Java, Gradle, or repository files.
+          sudo rm -rf -- /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          echo "Disk space after cleanup:"
+          df -h "$HOME"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -63,13 +75,25 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Verify original PDF colors on Android emulator
+        timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
+          cores: 2
+          ram-size: 2048M
+          disk-size: 4096M
+          emulator-boot-timeout: 420
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          pre-emulator-launch-script: >-
+            bash -e -c 'avd_dir="${ANDROID_AVD_HOME:-$HOME/.android/avd}";
+            df -h "$avd_dir" "$ANDROID_HOME";
+            available=$(df -k --output=avail "$avd_dir" | tail -n 1);
+            if (( available < 6 * 1024 * 1024 )); then
+            echo "::error::Insufficient disk space for emulator: need at least 6 GiB free after system image installation.";
+            exit 1; fi'
           script: cd "${{ steps.project.outputs.dir }}" && gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.paperflow.editor.OriginalColorDeviceTest --stacktrace
 
       - name: Upload color test reports
