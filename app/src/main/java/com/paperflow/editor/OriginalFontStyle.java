@@ -201,6 +201,16 @@ final class OriginalFontStyle {
         copy.pairSpacing.putAll(pairSpacing);
         return copy;
     }
+    OriginalFontStyle withSimilarFont(String resourceKey,PDFont full)throws IOException{
+        if(!(full instanceof PDType0Font)||!full.isEmbedded()||full.isDamaged()||full.isVertical())
+            throw new IOException("推荐字体无法安全嵌入");
+        OriginalFontStyle copy=new OriginalFontStyle(resourceKey,full.getName(),true,
+            v.clone(),fill,stroke,dash.clone());
+        copy.colorVerified=colorVerified;
+        copy.renderingIntent=renderingIntent;
+        // Never reuse original glyph codes or pair spacing with a different font.
+        return copy;
+    }
     boolean same(OriginalFontStyle o){
         if(o==null||!fontKey.equals(o.fontKey)||!fontName.equals(o.fontName)||
             embedded!=o.embedded||colorVerified!=o.colorVerified||

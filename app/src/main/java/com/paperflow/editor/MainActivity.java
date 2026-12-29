@@ -743,6 +743,11 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         fontButton.setEnabled(original.style!=null&&!original.legacyStyle);
         LinearLayout.LayoutParams fontParams=lp(-1,dp(42));fontParams.topMargin=dp(6);
         box.addView(fontButton,fontParams);
+        TextView online=action("在线查找 / 下载字体",BLUE,PAPER,0,()->
+            chooseOnlineFont(new PendingFontEdit(dialogRef[0],input,original,fontButton)));
+        online.setEnabled(original.style!=null&&!original.legacyStyle);
+        LinearLayout.LayoutParams onlineParams=lp(-1,dp(42));onlineParams.topMargin=dp(6);
+        box.addView(online,onlineParams);
         TextView newline=action("↵ 插入换行",PALE,BLUE,0,()->{
             if(!input.isEnabled())return;
             int a=Math.max(0,input.getSelectionStart()),b=Math.max(0,input.getSelectionEnd());
@@ -816,6 +821,67 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             if(total<1024)throw new IOException("字体文件太小或为空");
             return out.toByteArray();
         }
+    }
+    private void chooseOnlineFont(PendingFontEdit pending){
+        if(busy||pending.dialog==null||!pending.dialog.isShowing()||pending.original.style==null||!pending.input.isEnabled())return;
+        String name=OriginalFontStyle.normalizedPostScriptName(pending.original.style.fontName);
+        String weight=OnlineFontSource.weight(name);
+        boolean supported=OnlineFontSource.supports(name)&&weight!=null;
+        String message="原字体："+name+"\\n暂无已核实的同款静态 TTF 直链。";
+        AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle("在线字体")
+            .setMessage(message+(supported?"\\n推荐 Noto Sans SC "+weight+"（OFL 开源字体，来自 NanGuo-Fonts 公开仓库的基础字体文件）。相似但不完全相同，可能改变字宽和外观。":"\\n暂无可靠的同字重推荐，请从官网获取或本地导入。"))
+            .setNegativeButton("返回",null)
+            .setNeutralButton("字体官网",(x,y)->{
+                String url=name.toLowerCase(Locale.ROOT).contains("alibaba")||name.toLowerCase(Locale.ROOT).contains("puhui")?
+                    OnlineFontSource.ALIBABA:OnlineFontSource.NOTO;
+                try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException ex){pending.input.setError("没有可用浏览器");}
+            });
+        if(supported)b.setPositiveButton("下载推荐字体",(x,y)->downloadSimilar(pending,weight));
+        b.show();
+    }
+    private OnlineFontSource.Download activeFontDownload;
+    private void downloadSimilar(PendingFontEdit pending,String weight){
+        if(busy||activeFontDownload!=null||!pending.dialog.isShowing())return;
+        final String value=TextBlockLayout.normalize(pending.input.getText().toString());
+        if(value.trim().isEmpty()||value.length()>1000){pending.input.setError("请输入 1–1000 个字符");return;}
+        final OnlineFontSource.Download download=new OnlineFontSource.Download();
+        activeFontDownload=download;
+        final File cache=new File(getFilesDir(),"online-fonts");
+        ProgressDialog progress=new ProgressDialog(this);
+        progress.setTitle("下载 Noto Sans SC "+weight);
+        progress.setMessage("正在获取字体…");
+        progress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        progress.setMax(100);progress.setCancelable(false);
+        progress.setButton(DialogInterface.BUTTON_NEGATIVE,"取消",(x,y)->download.cancel());
+        progress.show();
+        task("正在下载字体…",()->download.fetch(cache,weight,pct->runOnUiThread(()->{
+            if(!destroyed&&progress.isShowing())progress.setProgress(pct);
+        })),bytes->{
+            activeFontDownload=null;progress.dismiss();
+            if(download.cancelled||!pending.dialog.isShowing())return;
+            new AlertDialog.Builder(this).setTitle("确认使用相似字体")
+                .setMessage("将用 Noto Sans SC "+weight+" 替换当前整段文字的字体。保留原字号、颜色和位置，但字形及字距可能不同。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("确认替换",(x,y)->submitDownloadedFont(pending,bytes,value,weight,cache)).show();
+        },error->{
+            activeFontDownload=null;progress.dismiss();
+            if(!download.cancelled&&pending.dialog.isShowing())pending.input.setError(error.getMessage()==null?"下载失败":error.getMessage());
+        });
+    }
+    private void submitDownloadedFont(PendingFontEdit pending,byte[] bytes,String value,String weight,File cache){
+        if(busy||!pending.dialog.isShowing()||!editable)return;
+        final int p=page;
+        lockOriginalDialog(pending.dialog,pending.input,pending.fontButton,true);
+        renderGate.invalidate();
+        task("正在验证并嵌入推荐字体…",()->{
+            State state=new State(editor,editor.change(p,()->editor.replaceWithDownloadedFont(p,pending.original,value,bytes,!OriginalFontStyle.normalizedPostScriptName(pending.original.style.fontName).equals("NotoSansSC-"+weight))));
+            try{OnlineFontSource.save(cache,weight,bytes);}catch(IOException ignored){}
+            return state;
+        },state->{pending.dialog.dismiss();applyState(state);dirty=true;refresh();requestRender(state.page!=p);},
+        error->{if(pending.dialog.isShowing()){
+            lockOriginalDialog(pending.dialog,pending.input,pending.fontButton,false);
+            pending.input.setError(error.getMessage()==null?"推荐字体导入失败":error.getMessage());
+        }else showError(error);});
     }
     private void submitOriginalWithFont(PendingFontEdit pending,byte[] fontBytes,String value){
         if(pending==null||!pending.dialog.isShowing()||busy||count==0||!editable)return;
@@ -933,7 +999,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         else super.onBackPressed();
     }
     @Override protected void onDestroy(){
-        destroyed=true;renderGate.invalidate();releaseImage();
+        destroyed=true;if(activeFontDownload!=null)activeFontDownload.cancel();renderGate.invalidate();releaseImage();
         if(canvas!=null)canvas.setPage(null,null);
         if(editor!=null)worker.execute(()->{try{editor.close();}catch(IOException ignored){}});
         worker.shutdown();

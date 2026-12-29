@@ -33,3 +33,6 @@ if [[ -z "$content_line" || -z "$configure_line" || "$content_line" -ge "$config
 fi
 echo "API 26-29 startup compatibility checks: passed"
 echo "DecorView startup ordering checks: passed"
+
+javac -encoding UTF-8 -d "$tmp" "$src/OnlineFontSource.java" tools/OnlineFontChecks.java
+java -cp "$tmp" com.paperflow.editor.OnlineFontChecks

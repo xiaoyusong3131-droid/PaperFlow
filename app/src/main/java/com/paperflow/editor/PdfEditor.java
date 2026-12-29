@@ -699,6 +699,9 @@ final class PdfEditor implements Closeable {
      * The complete font is embedded (not subsetted) so later edits, including
      * after exporting and reopening the PDF, can add further characters. */
     int replaceWithFullFont(int i,TextRun run,String replacement,byte[] ttf)throws IOException{
+        return replaceWithDownloadedFont(i,run,replacement,ttf,false);
+    }
+    int replaceWithDownloadedFont(int i,TextRun run,String replacement,byte[] ttf,boolean similar)throws IOException{
         replacement=TextBlockLayout.normalize(replacement);
         if(run.style==null||run.legacyStyle)
             throw new IOException("这段文字没有可继承的原字体信息，无法导入匹配字体");
@@ -718,11 +721,17 @@ final class PdfEditor implements Closeable {
         }catch(IOException|RuntimeException e){
             throw new IOException("无法读取此 TTF。请使用完整的 TrueType .ttf 字体文件；当前不支持 CFF 字体或损坏字体。",e);
         }
+        if(similar){
+            String candidate=OriginalFontStyle.normalizedPostScriptName(full.getName());
+            if(!candidate.equals("NotoSansSC-Regular")&&!candidate.equals("NotoSansSC-Bold"))
+                throw new IOException("下载字体的内部名称与推荐字体不一致："+candidate);
+        }
         COSName resourceName=resources.add(full);
         // Verify exact PostScript family and existing glyph widths. If validation
         // fails, the surrounding editor.change() restores the pre-import snapshot.
-        OriginalFontStyle replacementStyle=run.style.withFullFont(
-            resources,resourceName.getName(),full);
+        OriginalFontStyle replacementStyle=similar?
+            run.style.withSimilarFont(resourceName.getName(),full):
+            run.style.withFullFont(resources,resourceName.getName(),full);
         return updateTextBlock(i,run,replacement,run.baselineX,run.baselineY,
             run.color,false,replacementStyle);
     }

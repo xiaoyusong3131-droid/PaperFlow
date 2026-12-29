@@ -1,8 +1,17 @@
-# PaperFlow 1.13 · PDF 编辑器（Android 原生工程）
+# PaperFlow 1.14 · PDF 编辑器（Android 原生工程）
 
 PaperFlow 是一个 Java 原生 Android PDF 编辑器工程，界面为简体中文。
 使用 Android 系统文件选择器和 PDFBox-Android；PDF 在本地处理，不需要网络权限。
 **此交付为源码工程，不是已经编译、签名或真机验证的 APK。**
+
+## 1.14 在线字体推荐（有限目录）
+
+- 原文编辑增加在线查找/下载按钮，阿里巴巴普惠体官网入口保留；未核实同款静态 TTF 直链，不冒充同款。
+- 对常规字重的普惠体、思源黑体及 Noto Sans SC 提供 Noto Sans SC Regular 推荐。来源为 NanGuo-Fonts 的公开 OFL 基础字体文件（非 Google 官方直链）；文件页面已核实，实际下载及字体内部名称仍需设备验证。
+- HTTPS 下载、64 MB 上限、连接/读取超时、取消、静态 TTF 检查、应用私有缓存。下载完成后须确认相似字体替换；失败保留输入。
+- 相似字体替换保留颜色、字号、位置及原变换，但不复用旧字形编码和字对间距。原本严格同款 TTF 导入不变。
+- 暂无全网自动搜索、商业字体下载、其他字重推荐或缓存管理界面；未执行 Android 构建及联网设备测试。
+- 仅字体请求联网，不发送 PDF 或原文。来源许可：https://github.com/catusf/NanGuo-Fonts
 
 ## 1.13 字体测试环境修复
 
@@ -194,7 +203,7 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
    `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.13（versionCode 14）。
    可通过 Android Studio Run 安装到连接的手机/模拟器，或手动安装调试 APK。
 
-也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.13 (full-font import + CMYK tests)**。
+也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.14 (full-font import + CMYK tests)**。
 工程内附 `.github/workflows/main.yml`，配置了 JDK、SDK、Gradle、单元测试和 APK 构建。
 该工作流需要提交到用户自己的 GitHub 仓库后运行；当前未能访问用户仓库，也未执行远程构建。
 
