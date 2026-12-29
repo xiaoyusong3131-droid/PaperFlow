@@ -26,6 +26,13 @@ final class TextBlockLayoutChecks {
         check(near(TextBlockLayout.move(.2f,.6f,-.8f),-.2f));
         check(near(TextBlockLayout.move(.2f,.6f,.1f),.1f));
         check(TextBlockLayout.move(0,1.1f,.2f)==0);
+        p=TextBlockLayout.planExact(new float[]{125,0,70},10,20,40,300,400);
+        check(near(p.scale,1));check(near(p.width,125));check(near(p.advance,13));
+        check(near(p.bottom,68.5f));
+        try{TextBlockLayout.planExact(new float[]{281},10,20,40,300,400);throw new AssertionError();}
+        catch(IllegalArgumentException expected){check(expected.getMessage().contains("右边缘"));}
+        try{TextBlockLayout.planExact(new float[]{20,20},10,20,395,300,400);throw new AssertionError();}
+        catch(IllegalArgumentException expected){check(expected.getMessage().contains("底部"));}
         Random r=new Random(17);
         for(int i=0;i<4000;i++){
             float left=r.nextFloat()*.8f,right=left+r.nextFloat()*(1-left);
@@ -44,6 +51,12 @@ final class TextBlockLayoutChecks {
             check(p.scale>=base*.65f-.0001f);
             check(near(p.bottom,50+(count-1)*size*1.3f+size*.25f));
             check(p.top>=0&&p.bottom<=800);
+            float exactWidth=20+r.nextFloat()*350;
+            p=TextBlockLayout.planExact(new float[]{exactWidth,0,exactWidth*.7f},
+                size,20,50,400,800);
+            check(near(p.scale,1));check(near(p.width,exactWidth));
+            check(near(p.bottom,50+2*size*1.3f+size*.25f));
+            check(p.width<=380);
         }
         return n;
     }

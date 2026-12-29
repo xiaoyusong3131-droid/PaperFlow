@@ -27,5 +27,20 @@ final class OriginalTextFit {
             throw new IllegalArgumentException("原文宽度无效，请重新选择文字");
         return (float)scale;
     }
+    /** Invert the original CTM's linear part, then express a page-space
+     * rendering matrix and baseline in that local coordinate system. */
+    static float[] relativeMatrix(float a,float b,float c,float d,
+                                  float ca,float cb,float cc,float cd,float x,float y){
+        double det=(double)ca*cd-(double)cb*cc;
+        if(!Double.isFinite(det)||Math.abs(det)<1e-8)
+            throw new IllegalArgumentException("原文字形变换无效");
+        double ia=cd/det,ib=-cb/det,ic=-cc/det,id=ca/det;
+        float[] result={(float)(ia*a+ic*b),(float)(ib*a+id*b),
+            (float)(ia*c+ic*d),(float)(ib*c+id*d),
+            (float)(ia*x+ic*y),(float)(ib*x+id*y)};
+        for(float v:result)if(!Float.isFinite(v))
+            throw new IllegalArgumentException("原文字形变换无效");
+        return result;
+    }
     private static boolean positive(float x){return Float.isFinite(x)&&x>0;}
 }

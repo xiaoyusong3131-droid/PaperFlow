@@ -225,17 +225,17 @@ public class PdfEditorDeviceTest {
         }
         return count;
     }
-    @Test public void repeatChineseEditsManualLinesMoveAndReopen()throws Exception{
+    @Test public void repeatOriginalFontEditsManualLinesMoveAndReopen()throws Exception{
         try(PdfEditor editor=new PdfEditor(context())){
             editor.open(new ByteArrayInputStream(fixture()));
             PdfEditor.TextRun original=findText(editor,0,"Keep this text");
-            editor.change(0,()->editor.replace(0,original,"第一行\n第二行",0xff000000));
-            PdfEditor.TextRun first=findText(editor,0,"第一行\n第二行");
+            editor.change(0,()->editor.replace(0,original,"First line\nSecond line",0xff000000));
+            PdfEditor.TextRun first=findText(editor,0,"First line\nSecond line");
             assertNotNull(first.editId);
             assertEquals(original.fontSize,first.fontSize,.02f);
             assertTrue(first.bounds.height()>original.bounds.height());
-            editor.change(0,()->editor.replace(0,first,"再次修改\n\n第三行",first.color));
-            PdfEditor.TextRun second=findText(editor,0,"再次修改\n\n第三行");
+            editor.change(0,()->editor.replace(0,first,"Again\n\nThird line",first.color));
+            PdfEditor.TextRun second=findText(editor,0,"Again\n\nThird line");
             assertEquals(first.editId,second.editId);
             assertTrue(second.bounds.height()>first.bounds.height());
             editor.change(0,()->editor.moveText(0,second,.2f,.2f));
@@ -268,14 +268,14 @@ public class PdfEditorDeviceTest {
                 PdfEditor.TextRun saved=findText(reopened,0,moved.text);
                 assertEquals(moved.editId,saved.editId);
                 assertEquals(moved.baselineY,saved.baselineY,.001f);
-                reopened.change(0,()->reopened.replace(0,saved,"再修改\n可以",saved.color));
-                PdfEditor.TextRun edited=findText(reopened,0,"再修改\n可以");
+                reopened.change(0,()->reopened.replace(0,saved,"Edit again\nOK",saved.color));
+                PdfEditor.TextRun edited=findText(reopened,0,"Edit again\nOK");
                 assertEquals(saved.editId,edited.editId);
                 reopened.change(0,()->reopened.duplicate(0));
                 PdfEditor.TextRun copied=findText(reopened,1,edited.text);
-                reopened.change(1,()->reopened.replace(1,copied,"副本",copied.color));
-                findText(reopened,0,edited.text);findText(reopened,1,"副本");
-                PdfEditor.TextRun copy=findText(reopened,1,"副本");
+                reopened.change(1,()->reopened.replace(1,copied,"Copy",copied.color));
+                findText(reopened,0,edited.text);findText(reopened,1,"Copy");
+                PdfEditor.TextRun copy=findText(reopened,1,"Copy");
                 reopened.change(1,()->reopened.replace(1,copy,"",copy.color));
                 r=reopened.render(1,true);
                 try{assertTrue(r.runs.stream().noneMatch(x->copy.editId.equals(x.editId)));}
@@ -312,6 +312,114 @@ public class PdfEditorDeviceTest {
                 String text=stripper.getText(doc);
                 assertTrue(text.contains("Line 11"));assertFalse(text.contains("Page 1"));
                 assertTrue(text.contains("Keep this text"));
+            }finally{exported.delete();}
+        }
+    }
+
+    @Test public void originalFontColorWeightAndProportionsAreRetained()throws Exception{
+        context();byte[] bytes;
+        try(PDDocument doc=new PDDocument();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            PDPage p=new PDPage(new PDRectangle(400,300));doc.addPage(p);
+            try(PDPageContentStream cs=new PDPageContentStream(doc,p)){
+                cs.beginText();cs.setFont(PDType1Font.HELVETICA_BOLD_OBLIQUE,14);
+                cs.setNonStrokingColor(32,88,144);
+                cs.setCharacterSpacing(.35f);cs.setWordSpacing(.5f);
+                cs.setTextMatrix(new com.tom_roush.pdfbox.util.Matrix(.82f,0,.1f,.9f,30,240));
+                cs.showText("Original bold");
+                cs.setFont(PDType1Font.HELVETICA,14);
+                cs.setTextMatrix(new com.tom_roush.pdfbox.util.Matrix(.82f,0,.1f,.9f,140,240));
+                cs.showText("Normal");
+                cs.endText();
+            }
+            doc.save(out);bytes=out.toByteArray();
+        }
+        try(PdfEditor editor=new PdfEditor(context())){
+            editor.open(new ByteArrayInputStream(bytes));
+            PdfEditor.TextRun original=findText(editor,0,"Original bold");
+            PdfEditor.TextRun normal=findText(editor,0,"Normal");
+            assertNotNull(original.style);assertNotNull(normal.style);
+            assertFalse(original.style.same(normal.style));
+            // A drawing-tool color must not override the original's color.
+            editor.change(0,()->editor.replace(0,original,"Edited bold\nAgain",0xffff0000));
+            PdfEditor.TextRun changed=findText(editor,0,"Edited bold\nAgain");
+            assertNotNull(changed.style);assertTrue(original.style.same(changed.style));
+            assertEquals(original.color,changed.color);
+            assertEquals(original.fontSize,changed.fontSize,.001f);
+            File exported=editor.exportTemp();
+            try(PDDocument doc=PDDocument.load(exported)){
+                final java.util.List<String> fonts=new java.util.ArrayList<>();
+                final java.util.List<Integer> colors=new java.util.ArrayList<>();
+                final java.util.List<float[]> matrices=new java.util.ArrayList<>();
+                PDFTextStripper stripper=new PDFTextStripper(){
+                    @Override protected void processTextPosition(com.tom_roush.pdfbox.text.TextPosition p){
+                        if(p.getFont().getName().contains("BoldOblique")){
+                            fonts.add(p.getFont().getName());
+                            try{colors.add(getGraphicsState().getNonStrokingColor().toRGB()&0xffffff);}
+                            catch(IOException e){throw new AssertionError(e);}
+                            com.tom_roush.pdfbox.util.Matrix m=p.getTextMatrix();
+                            matrices.add(new float[]{m.getScaleX(),m.getShearX(),m.getScaleY()});
+                        }
+                        super.processTextPosition(p);
+                    }
+                };
+                String value=stripper.getText(doc);
+                assertTrue(value.contains("Edited bold"));assertTrue(value.contains("Again"));
+                assertTrue(value.contains("Normal"));assertFalse(value.contains("Original bold"));
+                assertFalse(fonts.isEmpty());
+                for(int color:colors)assertEquals(original.color&0xffffff,color);
+                for(float[] m:matrices){
+                    assertEquals(original.style.v[0]*original.fontSize,m[0],.03f);
+                    assertEquals(original.style.v[2]*original.fontSize,m[1],.03f);
+                    assertEquals(original.style.v[3]*original.fontSize,m[2],.03f);
+                }
+            }finally{exported.delete();}
+            editor.undo(0);findText(editor,0,"Original bold");
+            editor.redo(0);findText(editor,0,"Edited bold\nAgain");
+        }
+    }
+    @Test public void missingGlyphDoesNotSilentlyChangeFontOrModifyPdf()throws Exception{
+        try(PdfEditor editor=new PdfEditor(context())){
+            editor.open(new ByteArrayInputStream(fixture()));
+            PdfEditor.TextRun original=findText(editor,0,"Keep this text");
+            assertNotNull(original.style);
+            try{
+                editor.change(0,()->editor.replace(0,original,"中文",0xff000000));
+                fail("Helvetica must not be replaced by a CJK fallback");
+            }catch(IOException expected){assertTrue(expected.getMessage().contains("原字体"));}
+            assertFalse(editor.canUndo());
+            PdfEditor.TextRun unchanged=findText(editor,0,original.text);
+            assertTrue(original.style.same(unchanged.style));
+            // The original UI selection is safe to reuse after snapshot rollback.
+            editor.change(0,()->editor.replace(0,original,"Keep text",0xff000000));
+            assertTrue(original.style.same(findText(editor,0,"Keep text").style));
+        }
+    }
+    @Test public void embeddedChineseSubsetUsesOriginalGlyphs()throws Exception{
+        context();byte[] bytes;
+        // Android's PDF writer supplies a real subset font and ToUnicode map
+        // without distributing any system font files with this project.
+        android.graphics.pdf.PdfDocument pdf=new android.graphics.pdf.PdfDocument();
+        try(ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            android.graphics.pdf.PdfDocument.Page p=pdf.startPage(
+                new android.graphics.pdf.PdfDocument.PageInfo.Builder(400,300,1).create());
+            Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setTypeface(android.graphics.Typeface.create("sans-serif",android.graphics.Typeface.NORMAL));
+            paint.setTextSize(18);paint.setColor(0xff285890);
+            p.getCanvas().drawText("中文字体保真",35,60,paint);
+            pdf.finishPage(p);pdf.writeTo(out);bytes=out.toByteArray();
+        }finally{pdf.close();}
+        try(PdfEditor editor=new PdfEditor(context())){
+            editor.open(new ByteArrayInputStream(bytes));
+            PdfEditor.TextRun original=findText(editor,0,"中文字体保真");
+            assertNotNull(original.style);
+            editor.change(0,()->editor.replace(0,original,"字体中文\n保真",0xff000000));
+            PdfEditor.TextRun changed=findText(editor,0,"字体中文\n保真");
+            assertTrue(original.style.same(changed.style));assertEquals(original.color,changed.color);
+            File exported=editor.exportTemp();
+            try(PDDocument doc=PDDocument.load(exported)){
+                String text=new PDFTextStripper().getText(doc);
+                assertTrue(text.contains("字体中文"));assertTrue(text.contains("保真"));
+                assertFalse(text.contains("中文字体保真"));
             }finally{exported.delete();}
         }
     }

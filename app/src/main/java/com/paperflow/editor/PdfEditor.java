@@ -58,6 +58,8 @@ final class PdfEditor implements Closeable {
         final String editId;
         final float preferredWidth, baseScale;
         final int color;
+        OriginalFontStyle style;
+        boolean legacyStyle;
         TextRun(int o,String t,RectF b,float x,float y,float s,float a,int color){
             ordinal=o;shifts.put(o,a);text=t;bounds=b;baselineX=x;baselineY=y;
             fontSize=s;adjustment=a;this.color=color;editId=null;
@@ -66,6 +68,7 @@ final class PdfEditor implements Closeable {
         TextRun(String id,String t,RectF b,float x,float y,float s,float width,float scale,int color){
             ordinal=-1;text=t;bounds=b;baselineX=x;baselineY=y;fontSize=s;adjustment=0;
             editId=id;preferredWidth=width;baseScale=scale;this.color=color;
+            legacyStyle=true;
         }
     }
     private static final class Snapshot {
@@ -232,7 +235,8 @@ final class PdfEditor implements Closeable {
                 TextRun r=it.next();
                 if(Math.abs(r.baselineY-first.baselineY)*h<=Math.max(1.5f,first.fontSize*.25f)
                     &&r.color==first.color
-                    &&Math.abs(r.fontSize-first.fontSize)<=Math.max(.15f,first.fontSize*.06f)){
+                    &&first.style!=null&&first.style.same(r.style)
+                    &&Math.abs(r.fontSize-first.fontSize)<=Math.max(.01f,first.fontSize*.001f)){
                     line.add(r);it.remove();
                 }
             }
@@ -246,6 +250,7 @@ final class PdfEditor implements Closeable {
                 String separator=gap>current.fontSize*.22f?" ":"";
                 TextRun merged=new TextRun(current.ordinal,current.text+separator+r.text,b,
                     current.baselineX,current.baselineY,current.fontSize,current.adjustment,current.color);
+                merged.style=current.style;merged.style.merge(r.style);
                 merged.shifts.putAll(current.shifts);merged.shifts.putAll(r.shifts);current=merged;
             }
             out.add(current);
@@ -525,6 +530,7 @@ final class PdfEditor implements Closeable {
     private static final COSName PF_TEXT_VALUE=COSName.getPDFName("Text");
     private static final COSName PF_TEXT_GEOM=COSName.getPDFName("Geometry");
     private static final COSName PF_TEXT_COLOR=COSName.getPDFName("Color");
+    private static final COSName PF_TEXT_STYLE=COSName.getPDFName("OriginalStyle");
     private static final String TEXT_PREFIX="PaperFlowText_";
     private static final class BlockRange {
         final int start,end;
@@ -582,9 +588,14 @@ final class PdfEditor implements Closeable {
                         RectF b=new RectF(x,1-(g[6]-crop.getLowerLeftY())/h,
                             x+g[5]/w,1-(g[7]-crop.getLowerLeftY())/h);
                         if(b.right>0&&b.left<1&&b.bottom>0&&b.top<1&&
-                           x>=0&&x<1&&y>=0&&y<=1)
-                            result.runs.add(new TextRun(active,value,b,x,y,g[2],g[3],g[4],
-                                d.getInt(PF_TEXT_COLOR,0xff26354d)));
+                           x>=0&&x<1&&y>=0&&y<=1){
+                            TextRun run=new TextRun(active,value,b,x,y,g[2],g[3],g[4],
+                                d.getInt(PF_TEXT_COLOR,0xff26354d));
+                            COSBase styleData=d.getDictionaryObject(PF_TEXT_STYLE);
+                            run.style=OriginalFontStyle.read(styleData);
+                            run.legacyStyle=styleData==null;
+                            result.runs.add(run);
+                        }
                     }
                     active=null;inside.clear();
                 }
@@ -627,7 +638,9 @@ final class PdfEditor implements Closeable {
     /** Build a self-contained block using the actual page's font resources.
      * Replacing a managed block in place avoids accumulating graphics-state
      * wrappers and keeps the drawing order stable across repeated edits. */
-    private List<Object> drawTextBlock(PDPage p,String id,String[] lines,float size,
+    // Legacy V1.7 blocks already lost their source font. Retain their existing
+    // drawing scheme only; never use this path for a newly selected original.
+    private List<Object> drawLegacyTextBlock(PDPage p,String id,String[] lines,float size,
             float x,float y,TextBlockLayout.Plan plan,int color)throws IOException{
         PDResources resources=p.getResources();
         if(resources==null){resources=new PDResources();p.setResources(resources);}
@@ -666,27 +679,31 @@ final class PdfEditor implements Closeable {
         float preferred=run.preferredWidth,base=run.baseScale;
         String[] lines=value.split("\n",-1);
         TextBlockLayout.Plan plan=null;
+        OriginalFontStyle style=run.style;
+        OriginalFontStyle.Encoded encoded=null;
+        // Always retain the selected original's color. The legacy path retains
+        // its last saved color too; drawing-tool colors cannot leak into edits.
+        color=run.color;
         if(!deleting){
-            if(run.editId==null){
-                preferred=(run.bounds.right-run.baselineX)*v.w;
-                float measured=lineWidth(run.text,size);
-                if(!Float.isFinite(measured)||measured<=0)
-                    throw new IOException("无法识别原文宽度，请重新选择");
-                base=preferred/measured;
-            }
-            float[] widths=new float[lines.length];float max=0;
-            for(int k=0;k<lines.length;k++){
-                widths[k]=lines[k].trim().isEmpty()?0:lineWidth(lines[k],size);
-                max=Math.max(max,widths[k]);
-            }
-            float fitBase=base,fitWidth=preferred;
-            if(moving&&run.editId!=null&&max>0){
-                // Movement must not re-expand a previously compressed block.
-                fitWidth=run.bounds.width()*v.w;fitBase=fitWidth/max;
-            }
-            try{
-                plan=TextBlockLayout.plan(widths,size,fitBase,fitWidth,x,baseline,v.w,v.h);
-            }catch(IllegalArgumentException e){throw new IOException(e.getMessage(),e);}
+            if(style!=null){
+                encoded=style.encode(p.getResources(),lines,size);
+                preferred=run.editId==null?Math.max(.01f,(run.bounds.right-run.baselineX)*v.w):run.preferredWidth;
+                base=1;
+                try{
+                    plan=TextBlockLayout.planExact(encoded.widths,size,x,baseline,v.w,v.h);
+                }catch(IllegalArgumentException e){throw new IOException(e.getMessage(),e);}
+            }else if(run.legacyStyle&&run.editId!=null){
+                float[] widths=new float[lines.length];float max=0;
+                for(int k=0;k<lines.length;k++){
+                    widths[k]=lines[k].trim().isEmpty()?0:lineWidth(lines[k],size);
+                    max=Math.max(max,widths[k]);
+                }
+                float fitBase=base,fitWidth=preferred;
+                if(moving&&max>0){fitWidth=run.bounds.width()*v.w;fitBase=fitWidth/max;}
+                try{
+                    plan=TextBlockLayout.plan(widths,size,fitBase,fitWidth,x,baseline,v.w,v.h);
+                }catch(IllegalArgumentException e){throw new IOException(e.getMessage(),e);}
+            }else throw new IOException("无法完整保留这段原文的字体或绘制样式，未修改 PDF。请使用字体完整的原始文件。");
         }
         List<Object> tokens=pageTokens(p);
         TextBlocks blocks=scanTextBlocks(p,tokens);
@@ -700,9 +717,11 @@ final class PdfEditor implements Closeable {
         List<Object> drawn=Collections.emptyList();
         if(!deleting){
             float absX=crop.getLowerLeftX()+x,absY=crop.getLowerLeftY()+v.h-baseline;
-            drawn=drawTextBlock(p,id,lines,size,absX,absY,plan,color);
+            drawn=style!=null?style.draw(p.getResources(),id,encoded,size,absX,absY,plan):
+                drawLegacyTextBlock(p,id,lines,size,absX,absY,plan,color);
             COSDictionary d=new COSDictionary();d.setString(PF_TEXT_VALUE,value);
             d.setInt(PF_TEXT_COLOR,color);
+            if(style!=null)d.setItem(PF_TEXT_STYLE,style.save());
             COSArray g=new COSArray();
             for(float n:new float[]{absX,absY,size,preferred,base,plan.width,
                     crop.getLowerLeftY()+v.h-plan.top,crop.getLowerLeftY()+v.h-plan.bottom})
@@ -770,12 +789,12 @@ final class PdfEditor implements Closeable {
                         float advance=((after.getTranslateX()-x)*a+
                             (after.getTranslateY()-y)*b)/(a*a+b*b);
                         float shift=-1000f*advance/denom;
-                        addRun(index,positions,shift,color);
+                        addRun(index,positions,shift,color,operands);
                     }
                 }
             }
         }
-        void addRun(int index,List<TextPosition> ps,float shift,int color){
+        void addRun(int index,List<TextPosition> ps,float shift,int color,List<COSBase> operands){
             if(!Float.isFinite(shift))return;
             StringBuilder text=new StringBuilder();RectF bounds=null;
             TextPosition first=ps.get(0);
@@ -797,8 +816,11 @@ final class PdfEditor implements Closeable {
             Matrix tm=first.getTextMatrix();
             float size=OriginalTextFit.effectiveSize(tm.getScaleY(),tm.getShearX(),first.getFontSizeInPt());
             if(!Float.isFinite(size)||size<=0)return;
-            runs.add(new TextRun(index,text.toString(),bounds,first.getX()/w,
-                first.getY()/h,size,shift,color));
+            TextRun run=new TextRun(index,text.toString(),bounds,first.getX()/w,
+                first.getY()/h,size,shift,color);
+            try{run.style=OriginalFontStyle.capture(getResources(),getGraphicsState(),tm,size,operands,ps);}
+            catch(IOException|RuntimeException ignored){}
+            runs.add(run);
         }
     }
     @Override public void close()throws IOException{

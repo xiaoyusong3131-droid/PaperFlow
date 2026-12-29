@@ -34,6 +34,15 @@ final class OriginalTextFitChecks {
             check(scale<=width/measured+.0001f);
             check(next*scale<=available+.001f);
             check(scale>=width/measured*OriginalTextFit.MIN_RELATIVE_WIDTH-.0001f);
+            float ca=.5f+r.nextFloat()*2,cd=.5f+r.nextFloat()*2;
+            float cb=(r.nextFloat()-.5f)*.3f,cc=(r.nextFloat()-.5f)*.3f;
+            float a=.5f+r.nextFloat(),b=0,c=(r.nextFloat()-.5f)*.5f,d=.8f+r.nextFloat()*.4f;
+            float x=r.nextFloat()*800,y=r.nextFloat()*1000;
+            float[] tm=OriginalTextFit.relativeMatrix(a,b,c,d,ca,cb,cc,cd,x,y);
+            check(near(ca*tm[0]+cc*tm[1],a));check(near(cb*tm[0]+cd*tm[1],b));
+            check(near(ca*tm[2]+cc*tm[3],c));check(near(cb*tm[2]+cd*tm[3],d));
+            check(Math.abs(ca*tm[4]+cc*tm[5]-x)<.001f);
+            check(Math.abs(cb*tm[4]+cd*tm[5]-y)<.001f);
         }
         return n;
     }

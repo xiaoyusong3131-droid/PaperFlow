@@ -44,7 +44,6 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     private PdfCanvas.Tool tool=PdfCanvas.Tool.BROWSE;
     private int page=0,count=0,color=0xff26354d;
     private float stroke=2f,textSize=16f;
-    private Integer originalTextColor;
     private boolean busy=false,dirty=false,editable=false,hasUndo=false,hasRedo=false,destroyed=false;
     private String documentName="未打开文档";
     private Bitmap pendingImage;
@@ -330,8 +329,8 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         imageEditButton.setText(imageMode?"图片编辑中":"选中图片 · 拖动编辑");
         toolBody.setVisibility(toolsExpanded?View.VISIBLE:View.GONE);
         toggleTools.setText(toolsExpanded?"收起 ▾":"工具 ▴");
-        style.setText(tool==PdfCanvas.Tool.TEXT||tool==PdfCanvas.Tool.ORIGINAL?"文字颜色":"颜色 / 线宽");
-        style.setVisibility(tool==PdfCanvas.Tool.TEXT||tool==PdfCanvas.Tool.ORIGINAL||
+        style.setText(tool==PdfCanvas.Tool.TEXT?"文字颜色":"颜色 / 线宽");
+        style.setVisibility(tool==PdfCanvas.Tool.TEXT||
             tool==PdfCanvas.Tool.RECT||tool==PdfCanvas.Tool.LINE||tool==PdfCanvas.Tool.INK?View.VISIBLE:View.GONE);
         for(Map.Entry<PdfCanvas.Tool,TextView> e:toolButtons.entrySet()){
             boolean active=e.getKey()==tool;
@@ -627,7 +626,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         }
         box.addView(colors,lp(-1,-2));
         TextView widthLabel=text("线宽  "+stroke+" pt",13,MUTED,true);box.addView(widthLabel,lp(-1,dp(34)));
-        boolean textMode=tool==PdfCanvas.Tool.TEXT||tool==PdfCanvas.Tool.ORIGINAL;
+        boolean textMode=tool==PdfCanvas.Tool.TEXT;
         widthLabel.setVisibility(textMode?View.GONE:View.VISIBLE);
         SeekBar width=new SeekBar(this);width.setMax(19);width.setProgress(Math.round(stroke)-1);
         width.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
@@ -636,7 +635,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         });box.addView(width,lp(-1,-2));width.setVisibility(textMode?View.GONE:View.VISIBLE);
         new AlertDialog.Builder(this).setTitle("编辑样式").setView(box).setNegativeButton("取消",null)
             .setPositiveButton("应用",(d,w)->{
-                color=selected[0];if(tool==PdfCanvas.Tool.ORIGINAL)originalTextColor=color;
+                color=selected[0];
                 stroke=width.getProgress()+1;canvas.setInk(color,stroke);
             }).show();
     }
@@ -689,7 +688,12 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     }
     private void originalTextDialog(PdfEditor.TextRun original){
         LinearLayout box=dialogBox();
-        TextView note=text("自动沿用原文字号，可重复编辑、手动换行。",13,MUTED,false);
+        String styleNote=original.style!=null?
+            "原字体："+original.style.fontName+"\n自动保留字体、字号、颜色和字形比例。"+
+                (original.style.embedded?"":"\n原 PDF 未嵌入该字体，不同阅读器的显示可能不同。"):
+            original.legacyStyle?"旧版已替换文字：原字体数据已丢失，沿用旧版绘制方式。":
+                "此段字体或绘制样式无法完整识别，保真替换可能不可用。";
+        TextView note=text(styleNote,13,MUTED,false);
         note.setPadding(0,0,0,dp(8));box.addView(note,lp(-1,-2));
         EditText input=new EditText(this);
         input.setSingleLine(false);
@@ -707,7 +711,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         });
         LinearLayout.LayoutParams newlineParams=lp(-1,dp(42));newlineParams.topMargin=dp(6);
         box.addView(newline,newlineParams);
-        TextView hint=text("回车会在 PDF 中换行；其他文字不会自动下移，可拖动蓝框调整位置。",12,MUTED,false);
+        TextView hint=text("回车可换行。原字体缺字时会提示，不会自动换字体。其他段落不会自动下移。",12,MUTED,false);
         hint.setPadding(0,dp(6),0,0);box.addView(hint,lp(-1,-2));
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);
         scroll.addView(box,new ScrollView.LayoutParams(-1,-2));
@@ -741,7 +745,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     }
     private void submitOriginal(AlertDialog dialog,EditText input,PdfEditor.TextRun original,String value){
         if(busy||count==0||!editable)return;
-        final int p=page,c=originalTextColor==null?original.color:originalTextColor;
+        final int p=page,c=original.color;
         input.setError(null);lockOriginalDialog(dialog,input,true);
         renderGate.invalidate();
         // Keep the dialog and typed text until the worker confirms the edit.
