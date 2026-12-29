@@ -710,7 +710,7 @@ final class PdfEditor implements Closeable {
         PDPage p=page(i);
         PDResources resources=p.getResources();
         if(resources==null){resources=new PDResources();p.setResources(resources);}
-        final PDType0Font full;
+        PDType0Font full;
         final TrueTypeFont parsed;
         try{
             parsed=new TTFParser().parse(new ByteArrayInputStream(ttf));
@@ -726,6 +726,10 @@ final class PdfEditor implements Closeable {
             if(!candidate.equals("NotoSansSC-Regular")&&!candidate.equals("NotoSansSC-Bold"))
                 throw new IOException("下载字体的内部名称与推荐字体不一致："+candidate);
         }
+        if(!similar&&!OriginalFontStyle.normalizedPostScriptName(run.style.fontName).equals(
+            OriginalFontStyle.normalizedPostScriptName(full.getName())))
+            throw new IOException("字体不匹配：请选择同一版本、同一字重的完整字体");
+        full=FullFontUnicode.repair(doc,full,similar?replacement:run.text+"\n"+replacement);
         COSName resourceName=resources.add(full);
         // Verify exact PostScript family and existing glyph widths. If validation
         // fails, the surrounding editor.change() restores the pre-import snapshot.

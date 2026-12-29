@@ -63,6 +63,50 @@ public class OriginalFontImportDeviceTest {
         "cgBGAGwAbwB3ACAAVABlAHMAdAAgAEYAaQB4AHQAdQByAGUAIABCAG8AbABkAFYAZQByAHMAaQBvAG4AIAAxAC4AMAAAAAACAAAA" +
         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0AAAADAQIBAwEEAQUBBgEHAQgBCQEKAQsBDAd1bmkwMDQ2B3VuaTAwNTAHdW5p" +
         "MDA2MQd1bmkwMDY1B3VuaTAwNkMHdW5pMDA2Rgd1bmkwMDcwB3VuaTAwNzIHdW5pMDA3Nwd1bmkwMEU5B3VuaTAzQTk=";
+    private static final String FIXTURE_CJK =
+        "AAEAAAAKAIAAAwAgT1MvMkWCR6sAAAEoAAAAYGNtYXB384EqAAABqAAAAJRnbHlmNibQYAAAAlwAAAIMaGVhZC/P4JkAAACsAAAA" +
+        "NmhoZWEFKgG6AAAA5AAAACRobXR4A/cCXgAAAYgAAAAgbG9jYQObBDEAAAI8AAAAIG1heHAAEgAKAAABCAAAACBuYW1lRc/SrgAA" +
+        "BGgAAAGwcG9zdOfGhmcAAAYYAAAAqAABAAAAAQAA6fbapV8PPPUAAQPoAAAAAOdZyNgAAAAA51nULwA8AAABzAKyAAAAAwACAAAA" +
+        "AAAAAAEAAAMg/zgAAAImADwAWgHMAAEAAAAAAAAAAAAAAAAAAAABAAEAAAAPAAgAAgAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwIm" +
+        "AZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACDAAAAAAAAAAAAAAAAPz8/PwBAACADqQMg/zgAAAMgAMgA" +
+        "AAAAAAAAAAAAAAAAAAAgAAACJgA8AAAAQgBFAEgASwBOAFEAVABXAFoAXQBgADwAPAAAAAIAAAADAAAAFAADAAEAAAAUAAQAgAAA" +
+        "ABwAEAADAAwAIABGAFAAYQBlAGwAcAByAHcA6QOpdSh6y///AAAAIABGAFAAYQBlAGwAbwByAHcA6QOpdSh6y////+H/vP+z/6P/" +
+        "oP+a/5j/l/+T/yL8Y4rlhUMAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAATABMAJgA5AEwAXwByAIUAmACqALwAzgDg" +
+        "APMBBgACADwAAAHMArIAAwAHAAAzMxEjEyE1ITxaWngBGP7oArL+SFoAAAIAQgAAAcwCsgADAAcAADMzESMTITUhQlpaeAES/u4C" +
+        "sv5IWgAAAgBFAAABzAKyAAMABwAAMzMRIxMhNSFFWlp4AQ/+8QKy/khaAAACAEgAAAHMArIAAwAHAAAzMxEjEyE1IUhaWngBDP70" +
+        "ArL+SFoAAAIASwAAAcwCsgADAAcAADMzESMTITUhS1paeAEJ/vcCsv5IWgAAAgBOAAABzAKyAAMABwAAMzMRIxMhNSFOWlp4AQb+" +
+        "+gKy/khaAAACAFEAAAHMArIAAwAHAAAzMxEjEyE1IVFaWngBA/79ArL+SFoAAAIAVAAAAcwCsgADAAcAADMzESMTITUhVFpaeAEA" +
+        "/wACsv5IWgAAAgBXAAABzAKyAAMABwAAMzMRIxMzNSNXWlp4/f0Csv5IWgAAAgBaAAABzAKyAAMABwAAMzMRIxMzNSNaWlp4+voC" +
+        "sv5IWgAAAgBdAAABzAKyAAMABwAAMzMRIxMzNSNdWlp49/cCsv5IWgAAAgBgAAABzAKyAAMABwAAMzMRIxMzNSNgWlp49PQCsv5I" +
+        "WgAAAgBCAAABzAKyAAMABwAAMzMRIxMhNSFCWlp4ARL+7gKy/khaAAACAEIAAAHMArIAAwAHAAAzMxEjEyE1IUJaWngBEv7uArL+" +
+        "SFoAAAAADACWAAEAAAAAAAEAFgAAAAEAAAAAAAIABwAWAAEAAAAAAAMAGAAdAAEAAAAAAAQAHgA1AAEAAAAAAAUACwBTAAEAAAAA" +
+        "AAYAGAAdAAMAAQQJAAEALABeAAMAAQQJAAIADgCKAAMAAQQJAAMAMACYAAMAAQQJAAQAPADIAAMAAQQJAAUAFgEEAAMAAQQJAAYA" +
+        "MACYUGFwZXJGbG93IFRlc3QgRml4dHVyZVJlZ3VsYXJQYXBlckZsb3dGaXh0dXJlLVJlZ3VsYXJQYXBlckZsb3cgVGVzdCBGaXh0" +
+        "dXJlIFJlZ3VsYXJWZXJzaW9uIDEuMABQAGEAcABlAHIARgBsAG8AdwAgAFQAZQBzAHQAIABGAGkAeAB0AHUAcgBlAFIAZQBnAHUA" +
+        "bABhAHIAUABhAHAAZQByAEYAbABvAHcARgBpAHgAdAB1AHIAZQAtAFIAZQBnAHUAbABhAHIAUABhAHAAZQByAEYAbABvAHcAIABU" +
+        "AGUAcwB0ACAARgBpAHgAdAB1AHIAZQAgAFIAZQBnAHUAbABhAHIAVgBlAHIAcwBpAG8AbgAgADEALgAwAAIAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAADwAAAAMBAgEDAQQBBQEGAQcBCAEJAQoBCwEMAQ0BDgd1bmkwMDQ2B3VuaTAwNTAHdW5pMDA2MQd1" +
+        "bmkwMDY1B3VuaTAwNkMHdW5pMDA2Rgd1bmkwMDcwB3VuaTAwNzIHdW5pMDA3Nwd1bmkwMEU5B3VuaTAzQTkHdW5pNzUyOAd1bmk3" +
+        "QUNC";
+    @Test public void fullFontChineseGlyphsAndMissingGlyphRollback()throws Exception{
+        context();
+        byte[] full=Base64.decode(FIXTURE_CJK,Base64.DEFAULT);
+        try(PdfEditor editor=new PdfEditor(context())){
+            editor.open(new ByteArrayInputStream(subsetPdf(full)));
+            PdfEditor.TextRun original=find(editor,"PaperFlow");
+            try{
+                editor.change(0,()->editor.replaceWithFullFont(0,original,"PaperFlow用立器",full));
+                fail("A genuinely missing glyph must not be silently accepted");
+            }catch(IOException expected){assertTrue(expected.getMessage().contains("器"));}
+            assertFalse(editor.canUndo());
+            editor.change(0,()->editor.replaceWithFullFont(0,original,"PaperFlow用立",full));
+            find(editor,"PaperFlow用立");
+            File saved=editor.exportTemp();
+            try(PDDocument doc=PDDocument.load(saved)){
+                assertTrue(new PDFTextStripper().getText(doc).contains("PaperFlow用立"));
+            }finally{saved.delete();}
+        }
+    }
     private Context context(){
         Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
         PDFBoxResourceLoader.init(c);return c;

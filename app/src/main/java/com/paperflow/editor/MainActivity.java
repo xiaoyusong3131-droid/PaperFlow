@@ -846,7 +846,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         if(value.trim().isEmpty()||value.length()>1000){pending.input.setError("请输入 1–1000 个字符");return;}
         final OnlineFontSource.Download download=new OnlineFontSource.Download();
         activeFontDownload=download;
-        final File cache=new File(getFilesDir(),"online-fonts");
+        final File cache=new File(getFilesDir(),"online-fonts-v115");
         ProgressDialog progress=new ProgressDialog(this);
         progress.setTitle("下载 Noto Sans SC "+weight);
         progress.setMessage("正在获取字体…");
@@ -880,6 +880,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         },state->{pending.dialog.dismiss();applyState(state);dirty=true;refresh();requestRender(state.page!=p);},
         error->{if(pending.dialog.isShowing()){
             lockOriginalDialog(pending.dialog,pending.input,pending.fontButton,false);
+            new File(cache,"NotoSansSC-"+weight+".ttf").delete();
             pending.input.setError(error.getMessage()==null?"推荐字体导入失败":error.getMessage());
         }else showError(error);});
     }
