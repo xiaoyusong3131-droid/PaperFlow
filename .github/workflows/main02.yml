@@ -1,4 +1,4 @@
-name: Build PaperFlow APK v1.12 (full-font import + CMYK tests)
+name: Build PaperFlow APK v1.13 (full-font import + CMYK tests)
 
 on:
   workflow_dispatch:
@@ -130,7 +130,7 @@ jobs:
         if: ${{ success() && steps.color_test.outcome == 'success' }}
         uses: actions/upload-artifact@v6
         with:
-          name: PaperFlow-APK-v1.12
+          name: PaperFlow-APK-v1.13
           path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
@@ -139,7 +139,7 @@ jobs:
         if: ${{ failure() && steps.build.outcome == 'success' && steps.color_test.outcome != 'success' }}
         uses: actions/upload-artifact@v6
         with:
-          name: PaperFlow-APK-v1.12-UNVERIFIED
+          name: PaperFlow-APK-v1.13-UNVERIFIED
           path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
@@ -174,11 +174,11 @@ jobs:
               "",
           ]
           if build == "success" and color_test == "success":
-              lines += ["Color and full-font verification passed. See `PaperFlow-APK-v1.12`.", ""]
+              lines += ["Color and full-font verification passed. See `PaperFlow-APK-v1.13`.", ""]
           elif build == "success":
               lines += [
                   "The APK compiled, but color or full-font verification did NOT pass.",
-                  "If available, `PaperFlow-APK-v1.12-UNVERIFIED` is for manual testing only.",
+                  "If available, `PaperFlow-APK-v1.13-UNVERIFIED` is for manual testing only.",
                   "Do not treat this artifact as a verified release.", "",
               ]
           else:
@@ -224,7 +224,7 @@ jobs:
               lines.extend(content[i][:500] for i in sorted(chosen))
               lines += ["```", ""]
 
-          lines += ["Full build, color-test, full-font-test reports and emulator logcat are in `PaperFlow-diagnostics-v1.12`.", ""]
+          lines += ["Full build, color-test, full-font-test reports and emulator logcat are in `PaperFlow-diagnostics-v1.13`.", ""]
           summary = "\n".join(lines)
           (diag / "summary.md").write_text(summary, encoding="utf-8")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
@@ -236,7 +236,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: PaperFlow-diagnostics-v1.12
+          name: PaperFlow-diagnostics-v1.13
           path: |
             ${{ github.workspace }}/paperflow-ci-diagnostics/
             ${{ steps.project.outputs.dir }}/app/build/reports/androidTests/
