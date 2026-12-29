@@ -17,6 +17,9 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle;
 import com.tom_roush.pdfbox.pdmodel.common.PDStream;
 import com.tom_roush.pdfbox.pdmodel.font.PDFont;
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font;
+import com.tom_roush.pdfbox.pdmodel.font.PDType0Font;
+import com.tom_roush.fontbox.ttf.TTFParser;
+import com.tom_roush.fontbox.ttf.TrueTypeFont;
 import com.tom_roush.pdfbox.pdmodel.font.PDType3Font;
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDTextState;
@@ -662,16 +665,76 @@ final class PdfEditor implements Closeable {
     int replace(int i,TextRun run,String replacement,int color)throws IOException{
         replacement=TextBlockLayout.normalize(replacement);
         if(replacement.equals(run.text))return i;
-        return updateTextBlock(i,run,replacement,run.baselineX,run.baselineY,color,false);
+        try{
+            return updateTextBlock(i,run,replacement,run.baselineX,run.baselineY,
+                color,false,run.style);
+        }catch(IOException originalFailure){
+            OriginalFontStyle reusable=findReusableFullFont(page(i),run,replacement);
+            if(reusable==null)throw originalFailure;
+            return updateTextBlock(i,run,replacement,run.baselineX,run.baselineY,
+                color,false,reusable);
+        }
+    }
+    /** Once a full matching font has been imported on this page, reuse it for
+     * other text blocks with the same original subset font automatically. */
+    private OriginalFontStyle findReusableFullFont(PDPage page,TextRun run,String replacement){
+        if(run.style==null||page.getResources()==null)return null;
+        PDResources resources=page.getResources();
+        String expected=OriginalFontStyle.normalizedPostScriptName(run.style.fontName);
+        for(COSName key:resources.getFontNames()){
+            if(key.getName().equals(run.style.fontKey))continue;
+            try{
+                PDFont candidate=resources.getFont(key);
+                if(!(candidate instanceof PDType0Font)||!candidate.isEmbedded()||
+                    !expected.equals(OriginalFontStyle.normalizedPostScriptName(candidate.getName())))
+                    continue;
+                OriginalFontStyle style=run.style.withFullFont(resources,key.getName(),candidate);
+                style.encode(resources,TextBlockLayout.normalize(replacement).split("\\n",-1),run.fontSize);
+                return style;
+            }catch(IOException|RuntimeException ignored){}
+        }
+        return null;
+    }
+    /** Replace a subset-font text block with the exact matching full TTF.
+     * The complete font is embedded (not subsetted) so later edits, including
+     * after exporting and reopening the PDF, can add further characters. */
+    int replaceWithFullFont(int i,TextRun run,String replacement,byte[] ttf)throws IOException{
+        replacement=TextBlockLayout.normalize(replacement);
+        if(run.style==null||run.legacyStyle)
+            throw new IOException("这段文字没有可继承的原字体信息，无法导入匹配字体");
+        if(ttf==null||ttf.length<1024||ttf.length>64*1024*1024)
+            throw new IOException("字体文件无效或超过 64 MB");
+        PDPage p=page(i);
+        PDResources resources=p.getResources();
+        if(resources==null){resources=new PDResources();p.setResources(resources);}
+        final PDType0Font full;
+        final TrueTypeFont parsed;
+        try{
+            parsed=new TTFParser().parse(new ByteArrayInputStream(ttf));
+            full=PDType0Font.load(doc,parsed,false);
+            // Keep the full font program available for encoding, width checks
+            // and later edits until this PDDocument is closed.
+            doc.registerTrueTypeFontForClosing(parsed);
+        }catch(IOException|RuntimeException e){
+            throw new IOException("无法读取此 TTF。请使用完整的 TrueType .ttf 字体文件；当前不支持 CFF 字体或损坏字体。",e);
+        }
+        COSName resourceName=resources.add(full);
+        // Verify exact PostScript family and existing glyph widths. If validation
+        // fails, the surrounding editor.change() restores the pre-import snapshot.
+        OriginalFontStyle replacementStyle=run.style.withFullFont(
+            resources,resourceName.getName(),full);
+        return updateTextBlock(i,run,replacement,run.baselineX,run.baselineY,
+            run.color,false,replacementStyle);
     }
     int moveText(int i,TextRun run,float dx,float dy)throws IOException{
         dx=TextBlockLayout.move(run.bounds.left,run.bounds.right,dx);
         dy=TextBlockLayout.move(run.bounds.top,run.bounds.bottom,dy);
         if(Math.abs(dx)<.00001f&&Math.abs(dy)<.00001f)return i;
-        return updateTextBlock(i,run,run.text,run.baselineX+dx,run.baselineY+dy,run.color,true);
+        return updateTextBlock(i,run,run.text,run.baselineX+dx,run.baselineY+dy,
+            run.color,true,run.style);
     }
     private int updateTextBlock(int i,TextRun run,String value,float u,float baselineV,
-                                int color,boolean moving)throws IOException{
+                                int color,boolean moving,OriginalFontStyle style)throws IOException{
         PDPage p=page(i);Visual v=new Visual(p);PDRectangle crop=p.getCropBox();
         if(PageMath.rotation(p.getRotation())!=0)throw new IOException("请先将页面旋转至正常方向");
         if(value.length()>1000)throw new IOException("每次最多 1000 个字符");
@@ -680,7 +743,6 @@ final class PdfEditor implements Closeable {
         float preferred=run.preferredWidth,base=run.baseScale;
         String[] lines=value.split("\n",-1);
         TextBlockLayout.Plan plan=null;
-        OriginalFontStyle style=run.style;
         OriginalFontStyle.Encoded encoded=null;
         // Always retain the selected original's color. The legacy path retains
         // its last saved color too; drawing-tool colors cannot leak into edits.

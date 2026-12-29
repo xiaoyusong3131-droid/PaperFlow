@@ -162,6 +162,45 @@ final class OriginalFontStyle {
         style.rememberSpacing(font,positions,size);
         return style;
     }
+    static String normalizedPostScriptName(String name){
+        if(name==null)return "";
+        return name.replaceFirst("^[A-Z]{6}\\+","");
+    }
+    OriginalFontStyle withFullFont(PDResources resources,String resourceKey,PDFont full)throws IOException{
+        if(!(full instanceof PDType0Font)||!full.isEmbedded()||full.isDamaged()||full.isVertical())
+            throw new IOException("导入的字体无法作为可嵌入的横排 TrueType 字体使用");
+        String expected=normalizedPostScriptName(fontName);
+        String actual=normalizedPostScriptName(full.getName());
+        if(expected.isEmpty()||!expected.equals(actual))
+            throw new IOException("字体不匹配。原 PDF 字体为 "+expected+
+                "，导入字体为 "+actual+"。请导入同一字体版本、同一字重的完整 TTF 文件。");
+        PDFont original=font(resources);
+        int compared=0;
+        for(Map.Entry<String,byte[]> entry:observed.entrySet()){
+            Glyph oldGlyph=validate(original,entry.getKey(),entry.getValue(),1f);
+            if(oldGlyph==null)continue;
+            byte[] candidate;
+            try{candidate=full.encode(entry.getKey());}
+            catch(IOException|RuntimeException e){continue;}
+            Glyph newGlyph=validate(full,entry.getKey(),candidate,1f);
+            if(newGlyph==null)continue;
+            float tolerance=Math.max(.02f,Math.abs(oldGlyph.width)*.005f);
+            if(Math.abs(oldGlyph.width-newGlyph.width)>tolerance)
+                throw new IOException("导入字体名称相同，但已有字符的字宽与原 PDF 不一致。"+
+                    "请寻找同一版本的完整字体，避免新增文字与原文宽度不同。");
+            compared++;
+            if(compared>=24)break;
+        }
+        if(compared==0)
+            throw new IOException("无法用原文已有字形验证导入字体。请确认它是同一版本、同一字重的完整 TTF。");
+        OriginalFontStyle copy=new OriginalFontStyle(resourceKey,full.getName(),true,
+            v.clone(),fill,stroke,dash.clone());
+        copy.colorVerified=colorVerified;
+        copy.renderingIntent=renderingIntent;
+        copy.observed.putAll(observed);
+        copy.pairSpacing.putAll(pairSpacing);
+        return copy;
+    }
     boolean same(OriginalFontStyle o){
         if(o==null||!fontKey.equals(o.fontKey)||!fontName.equals(o.fontName)||
             embedded!=o.embedded||colorVerified!=o.colorVerified||

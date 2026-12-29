@@ -1,10 +1,30 @@
-# PaperFlow 1.11 · PDF 编辑器（Android 原生工程）
+# PaperFlow 1.12 · PDF 编辑器（Android 原生工程）
 
 PaperFlow 是一个 Java 原生 Android PDF 编辑器工程，界面为简体中文。
 使用 Android 系统文件选择器和 PDFBox-Android；PDF 在本地处理，不需要网络权限。
 **此交付为源码工程，不是已经编译、签名或真机验证的 APK。**
 
-## 1.11 PdfBox-Android CMYK 编译兼容修复
+## 1.12 子集字体缺字时导入同款完整字体
+
+- PDF 中常见 `BAAAAA+FontName` 形式的字体是子集字体，只包含原文用到的字形；
+  原字体没有嵌入的新字符无法凭空从子集恢复。
+- 原文编辑窗口新增“导入完整字体（TTF）”入口。用户从设备文件选择器导入与原文字体
+  PostScript 名称一致的完整 TrueType 字体。
+- 导入前核对字体 PostScript 名称，并抽取原文已有字形比较字宽；字重/版本不匹配时拒绝，
+  不会静默换成相似字体。
+- 匹配后把完整字体嵌入 PDF，使用它重绘当前文字块，同时继承原文字号、颜色、字形矩阵、
+  字符间距和已记录的字对间距。后续增加字符无需再次导入。
+- 完整字体采用不子集化嵌入；同一页中其他使用相同原字体的文本块会自动复用已导入字体。
+  导出、重新打开后仍能继续输入该字体支持的字符。
+  这会增大 PDF 文件体积；字体只在本地导入和本地嵌入，不上传。
+- 当前入口接受 TrueType `.ttf`；CFF/OTF 暂不支持。必须导入与原 PDF 同一版本、同一字重的完整字体。该入口用于原文编辑中增加字符；独立“添加文字”工具仍使用其自身的新增文字样式。
+  字体家族名称相同但版本不同仍可能存在轮廓差异；已有字宽核对可以拦截部分不匹配，但不保证每个字形逐像素相同。
+- 如果原字体是阿里巴巴普惠体，请从 [阿里巴巴字体官网](https://www.alibabafonts.com/) 获取与 PDF 中
+  `AlibabaPuHuiTi-Regular` 对应的完整版本；不要随便用 3.0 或其他字重替代旧版本。
+- GitHub 模拟器增加完整字体导入测试：先验证子集字体确实缺字，再验证错误字重被拒绝、
+  正确完整字体嵌入、导出重开后继续增加字符。颜色专项测试仍然保留，二者都通过才上传正式 APK。
+
+## 1.11 PdfBox-Android CMYK 编译兼容修复（历史）
 
 - V1.10 的 GitHub 编译日志明确显示，PdfBox-Android 2.0.27.0 中不存在 `PDDeviceCMYK` 类。
   该移植版 `PDColorSpace.create()` 源码把 `/DeviceCMYK` 支持注释掉，并回退为 DeviceRGB。
@@ -165,10 +185,10 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
    （Windows 使用 `gradlew.bat`）。
 
 6. 调试 APK 的预期路径：
-   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.11（versionCode 12）。
+   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.12（versionCode 13）。
    可通过 Android Studio Run 安装到连接的手机/模拟器，或手动安装调试 APK。
 
-也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.11 (CMYK compatibility fix)**。
+也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.12 (full-font import + CMYK tests)**。
 工程内附 `.github/workflows/main.yml`，配置了 JDK、SDK、Gradle、单元测试和 APK 构建。
 该工作流需要提交到用户自己的 GitHub 仓库后运行；当前未能访问用户仓库，也未执行远程构建。
 
@@ -208,14 +228,16 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
 当前交付环境没有 Android SDK、Gradle 或 Android 模拟器，因此没有完成 Android
 依赖解析、完整类型检查、APK 编译、安装或真机 UI 测试。
 
-本次实际完成：26 个 Java 文件的 JDK 语法解析、3 个 XML 文件解析，以及
+本次实际完成：27 个 Java 文件的 JDK 语法解析、3 个 XML 文件解析，以及
 21,603 次原有独立 Java 断言、72,010 次图片手势几何断言、30,012 次原文字号、宽度及矩阵断言、48,022 次多行布局与移动边界断言。
 这些断言不涉及 Android UI、PDFBox 依赖或 APK 编译。
 设备端回滚、页序、图片像素、手势、实际 PDF 小数字号和边距替换测试尚未执行。
 新增的原字体资源、颜色、字形比例、缺字回滚、中文子集、多次编辑、换行、拖动、导出重开、页面复制及删除设备测试尚未执行。
+V1.12 的完整 TTF 导入、字体名/字宽校验、导出重开后继续输入测试也尚未执行。
 V1.10 新增的 CMYK k/K 与 cs/CS 图形状态、真实像素及导出重开专项测试也尚未执行。
 
-工程中附带 `PageMathTest`、`RenderGateTest`、`LayoutModeTest`、`PdfEditorDeviceTest` 和 `MainActivityStartupTest`（启动首页冒烟测试）。
+工程中附带 `PageMathTest`、`RenderGateTest`、`LayoutModeTest`、`PdfEditorDeviceTest`、
+`OriginalColorDeviceTest`、`OriginalFontImportDeviceTest` 和 `MainActivityStartupTest`（启动首页冒烟测试）。
 连接 Android 设备或启动模拟器后运行：
 
 ```bash
