@@ -11,12 +11,16 @@ import com.tom_roush.pdfbox.pdmodel.*;
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle;
 import com.tom_roush.pdfbox.pdmodel.common.PDStream;
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font;
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceCMYK;
+import com.tom_roush.pdfbox.text.PDFTextStripper;
+import com.tom_roush.pdfbox.contentstream.operator.Operator;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB;
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import static org.junit.Assert.*;
 
 /**
@@ -147,6 +151,12 @@ public class OriginalColorDeviceTest {
         roundTrip(".1 .5 .3 .2 k",0,"DeviceCMYK",new float[]{.1f,.5f,.3f,.2f},1,1);
         roundTrip(".6 .1 .3 .1 K",1,"DeviceCMYK",new float[]{.6f,.1f,.3f,.1f},1,1);
     }
+    @Test public void explicitCmykColorSpaceSelection()throws Exception{
+        roundTrip("/DeviceCMYK cs .1 .5 .3 .2 sc",0,"DeviceCMYK",
+            new float[]{.1f,.5f,.3f,.2f},1,1);
+        roundTrip("/DeviceCMYK CS .6 .1 .3 .1 SC",1,"DeviceCMYK",
+            new float[]{.6f,.1f,.3f,.1f},1,1);
+    }
     @Test public void explicitColorSpaceOperators()throws Exception{
         roundTrip("/DeviceGray cs .32 sc",0,"DeviceGray",new float[]{.32f},1,1);
         roundTrip("/DeviceGray CS .45 SC",1,"DeviceGray",new float[]{.45f},1,1);
@@ -204,6 +214,32 @@ public class OriginalColorDeviceTest {
                 assertTrue(original.style.same(edited.style));
                 assertPixel(expected,ink(r.bitmap,30,300));
             }finally{r.recycle();}
+        }
+    }
+    @Test public void cmykShorthandOperatorsSetFourComponentGraphicsState()throws Exception{
+        context();
+        byte[] bytes=fixture(".1 .5 .3 .2 k\n"+text("FILL",30,300,0)+
+            ".6 .1 .3 .1 K\n"+text("STROKE",30,180,1));
+        try(PDDocument doc=PDDocument.load(new ByteArrayInputStream(bytes))){
+            final boolean[] seen={false,false};
+            PDFTextStripper probe=new PDFTextStripper(){
+                { TextPaintOperators.install(this); }
+                @Override protected void processOperator(Operator op,List<COSBase> operands)throws IOException{
+                    super.processOperator(op,operands);
+                    if("k".equals(op.getName())){
+                        assertTrue(getGraphicsState().getNonStrokingColor().getColorSpace() instanceof PDDeviceCMYK);
+                        assertEquals(4,getGraphicsState().getNonStrokingColor().getComponents().length);
+                        seen[0]=true;
+                    }else if("K".equals(op.getName())){
+                        assertTrue(getGraphicsState().getStrokingColor().getColorSpace() instanceof PDDeviceCMYK);
+                        assertEquals(4,getGraphicsState().getStrokingColor().getComponents().length);
+                        seen[1]=true;
+                    }
+                }
+            };
+            probe.getText(doc);
+            assertTrue("k must set DeviceCMYK",seen[0]);
+            assertTrue("K must set DeviceCMYK",seen[1]);
         }
     }
     @Test public void oldMetadataIsNotMarkedAsVerified()throws Exception{

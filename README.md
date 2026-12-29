@@ -1,10 +1,26 @@
-# PaperFlow 1.9 · PDF 编辑器（Android 原生工程）
+# PaperFlow 1.10 · PDF 编辑器（Android 原生工程）
 
 PaperFlow 是一个 Java 原生 Android PDF 编辑器工程，界面为简体中文。
 使用 Android 系统文件选择器和 PDFBox-Android；PDF 在本地处理，不需要网络权限。
 **此交付为源码工程，不是已经编译、签名或真机验证的 APK。**
 
-## 1.9 原文颜色专项修复
+## 1.10 CMYK 色彩空间修复
+
+- 最新模拟器日志确认：APK 编译成功，7 项颜色测试中 6 项通过；唯一失败为
+  `directCmykFillAndStroke`，预期 DeviceCMYK、实际 DeviceRGB。
+- 根因位于 PdfBox-Android 的通用颜色空间处理路径：CMYK 快捷指令 `k/K`
+  在文本提取器中没有稳定保留为四分量 DeviceCMYK 状态。
+- 新增显式 `k/K` 处理器，直接写入 `PDDeviceCMYK.INSTANCE` 和四个原始分量。
+  对 `cs/CS` 的 DeviceGray/RGB/CMYK 名称也使用内置颜色空间对象，不走资源回退。
+- 颜色元数据捕获不再通过 `PDResources.getColorSpace()` 解析内置设备色彩空间。
+- 导出替换文字时，DeviceGray/RGB/CMYK 分别写回 `g/G`、`rg/RG`、`k/K`，
+  不再将内置 CMYK 通过 `cs/scn` 间接解析。
+- 新增 CMYK `k/K` 状态断言、`cs/CS + sc/SC` 回归测试；原有像素对比、撤销重做、
+  导出重开及再次编辑测试保留。
+- GitHub 颜色专项测试仍是正式 APK 上传门槛；测试失败时仅提供
+  `UNVERIFIED` 调试包和诊断日志，不能当作颜色修复已通过。
+
+## 1.9 原文颜色专项修复（历史）
 
 V1.8 的实际问题：PdfBox-Android 2.0.27.0 的 `LegacyPDFStreamEngine`
 默认不注册颜色操作符，因此 `PDFTextStripper` 的颜色状态可能一直是默认黑色。
@@ -135,10 +151,10 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
    （Windows 使用 `gradlew.bat`）。
 
 6. 调试 APK 的预期路径：
-   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.9（versionCode 10）。
+   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.10（versionCode 11）。
    可通过 Android Studio Run 安装到连接的手机/模拟器，或手动安装调试 APK。
 
-也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.9**。
+也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.10 (CMYK fix + diagnostics)**。
 工程内附 `.github/workflows/main.yml`，配置了 JDK、SDK、Gradle、单元测试和 APK 构建。
 该工作流需要提交到用户自己的 GitHub 仓库后运行；当前未能访问用户仓库，也未执行远程构建。
 
@@ -178,11 +194,12 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
 当前交付环境没有 Android SDK、Gradle 或 Android 模拟器，因此没有完成 Android
 依赖解析、完整类型检查、APK 编译、安装或真机 UI 测试。
 
-本次实际完成：23 个 Java 文件的 JDK 语法解析、3 个 XML 文件解析，以及
+本次实际完成：25 个 Java 文件的 JDK 语法解析、3 个 XML 文件解析，以及
 21,603 次原有独立 Java 断言、72,010 次图片手势几何断言、30,012 次原文字号、宽度及矩阵断言、48,022 次多行布局与移动边界断言。
 这些断言不涉及 Android UI、PDFBox 依赖或 APK 编译。
 设备端回滚、页序、图片像素、手势、实际 PDF 小数字号和边距替换测试尚未执行。
 新增的原字体资源、颜色、字形比例、缺字回滚、中文子集、多次编辑、换行、拖动、导出重开、页面复制及删除设备测试尚未执行。
+V1.10 新增的 CMYK k/K 与 cs/CS 图形状态、真实像素及导出重开专项测试也尚未执行。
 
 工程中附带 `PageMathTest`、`RenderGateTest`、`LayoutModeTest`、`PdfEditorDeviceTest` 和 `MainActivityStartupTest`（启动首页冒烟测试）。
 连接 Android 设备或启动模拟器后运行：

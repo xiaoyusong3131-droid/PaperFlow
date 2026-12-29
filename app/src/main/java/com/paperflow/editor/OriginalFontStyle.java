@@ -8,6 +8,9 @@ import com.tom_roush.pdfbox.pdmodel.PDResources;
 import com.tom_roush.pdfbox.pdmodel.font.*;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor;
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColorSpace;
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceCMYK;
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceGray;
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB;
 import com.tom_roush.pdfbox.pdmodel.graphics.state.*;
 import com.tom_roush.pdfbox.pdmodel.graphics.blend.BlendMode;
 import com.tom_roush.pdfbox.util.Matrix;
@@ -44,9 +47,12 @@ final class OriginalFontStyle {
             PDColorSpace space=color.getColorSpace();
             String name=space.getName();
             if("Pattern".equals(name))throw new IOException("图案填充文字暂不支持保真编辑");
-            boolean device="DeviceGray".equals(name)||"DeviceRGB".equals(name)||"DeviceCMYK".equals(name);
-            PDColorSpace direct=device?resources.getColorSpace(key(name)):null;
-            if(direct==null||!Objects.equals(space.getCOSObject(),direct.getCOSObject())){
+            // Device color spaces are intrinsic PDF names, not resource aliases.
+            // Keep their actual class and never ask PDResources to resolve them.
+            if(space instanceof PDDeviceGray)name="DeviceGray";
+            else if(space instanceof PDDeviceRGB)name="DeviceRGB";
+            else if(space instanceof PDDeviceCMYK)name="DeviceCMYK";
+            else{
                 String found=null;
                 for(COSName n:resources.getColorSpaceNames()){
                     try{
@@ -80,10 +86,24 @@ final class OriginalFontStyle {
             return s==null||a==null||a.length==0?null:new ColorSpec(s,a);
         }
         void draw(PDResources resources,List<Object> out,boolean stroke)throws IOException{
+            // Emit the PDF shorthand operators for built-in device spaces.
+            // This avoids a resource-name lookup that may substitute DeviceRGB
+            // for DeviceCMYK in PdfBox-Android 2.0.27.0.
+            if("DeviceGray".equals(space)){
+                if(values.length!=1)throw new IOException("原始灰度分量数量无效");
+                nums(out,stroke?"G":"g",values);return;
+            }
+            if("DeviceRGB".equals(space)){
+                if(values.length!=3)throw new IOException("原始 RGB 分量数量无效");
+                nums(out,stroke?"RG":"rg",values);return;
+            }
+            if("DeviceCMYK".equals(space)){
+                if(values.length!=4)throw new IOException("原始 CMYK 分量数量无效");
+                nums(out,stroke?"K":"k",values);return;
+            }
             PDColorSpace actual=resources.getColorSpace(key(space));
             if(actual==null||actual.getNumberOfComponents()!=values.length)
                 throw new IOException("原文字颜色空间已丢失或改变，请重新打开原始 PDF");
-            // Use the original color space and component values, not an 8-bit RGB conversion.
             op(out,stroke?"CS":"cs",key(space));
             for(float n:values)out.add(new COSFloat(n));
             op(out,stroke?"SCN":"scn");
