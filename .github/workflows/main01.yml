@@ -1,4 +1,4 @@
-name: Build PaperFlow APK v1.8
+name: Build PaperFlow APK v1.9
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
 
     steps:
       - name: Checkout source
@@ -55,10 +55,38 @@ jobs:
         working-directory: ${{ steps.project.outputs.dir }}
         run: gradle --no-daemon testDebugUnitTest assembleDebug --stacktrace
 
+      - name: Enable Android emulator hardware acceleration
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Verify original PDF colors on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: cd "${{ steps.project.outputs.dir }}" && gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.paperflow.editor.OriginalColorDeviceTest --stacktrace
+
+      - name: Upload color test reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: PaperFlow-color-test-report-v1.9
+          path: |
+            ${{ steps.project.outputs.dir }}/app/build/reports/androidTests/connected/
+            ${{ steps.project.outputs.dir }}/app/build/outputs/androidTest-results/connected/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload APK
         uses: actions/upload-artifact@v6
         with:
-          name: PaperFlow-APK-v1.8
+          name: PaperFlow-APK-v1.9
           path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
