@@ -1,0 +1,648 @@
+package com.paperflow.editor;
+
+import android.app.*;
+import android.content.*;
+import android.content.res.ColorStateList;
+import android.database.Cursor;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.OpenableColumns;
+import android.text.InputType;
+import android.view.*;
+import android.widget.*;
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
+
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+public final class MainActivity extends Activity implements PdfCanvas.Listener {
+    private static final int BG=0xfff5f7fb, PAPER=0xffffffff, INK=0xff17243a,
+        MUTED=0xff64748b, BLUE=0xff2863e8, PALE=0xffe9f0ff, LINE=0xffe2e8f0;
+    private static final int OPEN=100,SAVE=101,IMAGE=102;
+    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final RenderGate renderGate=new RenderGate();
+    private final EnumMap<PdfCanvas.Tool,TextView> toolButtons=new EnumMap<>(PdfCanvas.Tool.class);
+    private PdfEditor editor;
+    private PdfCanvas canvas;
+    private LinearLayout root,pageChips,toolGrid,header,top,docrow,workspace,controls;
+    private ScrollView footerScroll,empty;
+    private HorizontalScrollView toolScroll;
+    private TextView mark;
+    private int toolColumns=0,lastLayoutW=-1,lastLayoutH=-1;
+    private boolean compact=false,sidePanel=false;
+    private HorizontalScrollView chipScroll;
+    private FrameLayout viewport;
+    private TextView filename,subline,save,open,undo,redo,manage,prev,next,jump,status,style;
+    private ProgressBar spinner;
+    private PdfCanvas.Tool tool=PdfCanvas.Tool.BROWSE;
+    private int page=0,count=0,color=0xff26354d;
+    private float stroke=2f,textSize=16f;
+    private boolean busy=false,dirty=false,editable=false,hasUndo=false,hasRedo=false,destroyed=false;
+    private String documentName="未打开文档";
+    private Bitmap pendingImage;
+    private String recognitionWarning;
+    private interface Done<T>{void accept(T value);}
+    private static final class State{
+        final int page,count;final boolean edit,undo,redo;
+        State(PdfEditor e,int p){page=p;count=e.count();edit=e.editable();undo=e.canUndo();redo=e.canRedo();}
+    }
+
+    @Override public void onCreate(Bundle saved){
+        super.onCreate(saved);
+        PDFBoxResourceLoader.init(getApplicationContext());
+        editor=new PdfEditor(getApplicationContext());
+        buildUi();refresh();
+    }
+    private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
+    private GradientDrawable rounded(int color,float radius,int border){
+        GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));
+        if(border!=0)d.setStroke(dp(1),border);return d;
+    }
+    private RippleDrawable ripple(int fill,float radius,int border){
+        return new RippleDrawable(ColorStateList.valueOf(0x192863e8),rounded(fill,radius,border),
+            rounded(0xffffffff,radius,0));
+    }
+    private TextView text(String s,float size,int color,boolean medium){
+        TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);
+        t.setGravity(Gravity.CENTER_VERTICAL);t.setIncludeFontPadding(false);
+        if(medium)t.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        return t;
+    }
+    private TextView action(String s,int fill,int fg,int border,Runnable click){
+        TextView t=text(s,13,fg,true);t.setGravity(Gravity.CENTER);t.setMinHeight(dp(44));
+        t.setPadding(dp(12),0,dp(12),0);t.setBackground(ripple(fill,12,border));
+        t.setOnClickListener(v->click.run());return t;
+    }
+    private LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
+    private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
+    private LinearLayout.LayoutParams lp(int w,int h){return new LinearLayout.LayoutParams(w,h);}
+    private void gap(LinearLayout l,int width){l.addView(new View(this),lp(dp(width),1));}
+    private void divider(LinearLayout l){View v=new View(this);v.setBackgroundColor(LINE);l.addView(v,lp(-1,dp(1)));}
+    private void buildUi(){
+        root=column();root.setBackgroundColor(BG);
+        if(Build.VERSION.SDK_INT>=30){
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((v,insets)->{
+                android.graphics.Insets i=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                v.setPadding(i.left,i.top,i.right,i.bottom);root.post(this::adaptLayout);return insets;
+            });
+        }
+        if(Build.VERSION.SDK_INT>=30){
+            WindowInsetsController controller=getWindow().getInsetsController();
+            if(controller!=null){
+                int appearance=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(appearance,appearance);
+            }
+        }else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|
+            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        setContentView(root);
+        root.requestApplyInsets();
+
+        header=column();header.setBackgroundColor(PAPER);
+        header.setPadding(dp(16),dp(12),dp(16),dp(12));
+        top=row();
+        mark=text("P",22,Color.WHITE,true);mark.setGravity(Gravity.CENTER);
+        mark.setBackground(rounded(BLUE,12,0));top.addView(mark,lp(dp(40),dp(40)));gap(top,10);
+        LinearLayout brand=column();
+        TextView brandName=text("PaperFlow",18,INK,true);
+        brandName.setSingleLine(true);
+        brandName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        brand.addView(brandName,lp(-1,-2));
+        brand.addView(text("PDF 工作台",11,MUTED,false),lp(-1,dp(16)));
+        top.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
+        open=action("打开",PAPER,INK,LINE,this::choosePdf);top.addView(open,lp(-2,dp(44)));gap(top,8);
+        save=action("导出 PDF",BLUE,Color.WHITE,0,this::chooseSave);top.addView(save,lp(-2,dp(44)));
+        header.addView(top,lp(-1,-2));
+
+        docrow=row();docrow.setPadding(0,dp(12),0,0);
+        LinearLayout meta=column();
+        filename=text(documentName,14,INK,true);filename.setSingleLine(true);
+        filename.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        subline=text("本地文件 · 不上传",11,MUTED,false);
+        subline.setSingleLine(true);subline.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        meta.addView(filename,lp(-1,-2));meta.addView(subline,lp(-1,-2));
+        docrow.addView(meta,new LinearLayout.LayoutParams(0,-2,1));
+        undo=action("↶",BG,INK,0,()->history(false));undo.setContentDescription("撤销");
+        redo=action("↷",BG,INK,0,()->history(true));redo.setContentDescription("重做");
+        manage=action("页面",PALE,BLUE,0,this::pageManager);
+        docrow.addView(undo,lp(dp(44),dp(44)));gap(docrow,5);
+        docrow.addView(redo,lp(dp(44),dp(44)));gap(docrow,5);
+        docrow.addView(manage,lp(-2,dp(44)));header.addView(docrow,lp(-1,-2));
+        root.addView(header,lp(-1,-2));divider(root);
+
+        workspace=column();controls=column();controls.setBackgroundColor(PAPER);
+        viewport=new FrameLayout(this);viewport.setBackgroundColor(0xffe9eef5);
+        canvas=new PdfCanvas(this,this);viewport.addView(canvas,new FrameLayout.LayoutParams(-1,-1));
+        empty=new ScrollView(this);empty.setFillViewport(true);
+        LinearLayout welcomeBox=column();welcomeBox.setGravity(Gravity.CENTER);
+        welcomeBox.setPadding(dp(24),dp(16),dp(24),dp(16));
+        empty.addView(welcomeBox,new ScrollView.LayoutParams(-1,-2));
+        TextView docIcon=text("PDF",22,BLUE,true);docIcon.setGravity(Gravity.CENTER);
+        docIcon.setBackground(rounded(PALE,22,0));welcomeBox.addView(docIcon,lp(dp(82),dp(96)));
+        TextView welcome=text("让每一页，都可编辑",21,INK,true);welcome.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams wp=lp(-1,dp(44));wp.topMargin=dp(12);welcomeBox.addView(welcome,wp);
+        TextView desc=text("整理页面、添加标记、修改普通文本\n所有处理均在设备本地完成",13,MUTED,false);
+        desc.setGravity(Gravity.CENTER);desc.setLineSpacing(dp(5),1);welcomeBox.addView(desc,lp(-1,dp(52)));
+        TextView choose=action("＋  选择 PDF 文件",BLUE,Color.WHITE,0,this::choosePdf);
+        LinearLayout.LayoutParams cp=lp(-2,dp(48));cp.topMargin=dp(18);welcomeBox.addView(choose,cp);
+        viewport.addView(empty,new FrameLayout.LayoutParams(-1,-1));
+        spinner=new ProgressBar(this);spinner.setIndeterminateTintList(ColorStateList.valueOf(BLUE));
+        FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(dp(32),dp(32),Gravity.CENTER);
+        viewport.addView(spinner,sp);spinner.setVisibility(View.GONE);
+        workspace.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));
+
+        LinearLayout nav=column();nav.setBackgroundColor(PAPER);
+        nav.setPadding(dp(14),dp(8),dp(14),dp(8));
+        LinearLayout navrow=row();
+        prev=action("‹  上一页",BG,INK,0,()->turn(-1));next=action("下一页  ›",BG,INK,0,()->turn(1));
+        jump=action("0 / 0",PALE,BLUE,0,this::jumpDialog);
+        prev.setContentDescription("上一页");next.setContentDescription("下一页");
+        jump.setContentDescription("跳转页码");
+        jump.setPadding(dp(4),0,dp(4),0);jump.setSingleLine(true);
+        navrow.addView(prev,lp(-2,dp(44)));gap(navrow,8);
+        navrow.addView(jump,new LinearLayout.LayoutParams(0,dp(44),1));gap(navrow,8);
+        navrow.addView(next,lp(-2,dp(44)));nav.addView(navrow,lp(-1,-2));
+        chipScroll=new HorizontalScrollView(this);chipScroll.setHorizontalScrollBarEnabled(true);
+        chipScroll.setFillViewport(false);
+        pageChips=row();pageChips.setPadding(0,dp(7),0,0);
+        chipScroll.addView(pageChips,new HorizontalScrollView.LayoutParams(-2,-2));
+        nav.addView(chipScroll,lp(-1,-2));
+        controls.addView(nav,lp(-1,-2));divider(controls);
+
+        LinearLayout footer=column();footer.setBackgroundColor(PAPER);
+        footer.setPadding(dp(12),dp(7),dp(12),dp(8));
+        LinearLayout help=row();
+        status=text("打开文件后开始编辑",11,MUTED,false);status.setMaxLines(2);
+        help.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+        style=action("样式",BG,INK,0,this::styleDialog);help.addView(style,lp(-2,dp(40)));
+        footer.addView(help,lp(-1,-2));
+        toolScroll=new HorizontalScrollView(this);
+        toolScroll.setFillViewport(true);toolScroll.setHorizontalScrollBarEnabled(true);
+        toolGrid=column();toolScroll.addView(toolGrid,new HorizontalScrollView.LayoutParams(-2,-2));
+        addTool(PdfCanvas.Tool.BROWSE,"↔","浏览");
+        addTool(PdfCanvas.Tool.TEXT,"T","文字");
+        addTool(PdfCanvas.Tool.IMAGE,"▧","图片");
+        addTool(PdfCanvas.Tool.RECT,"□","矩形");
+        addTool(PdfCanvas.Tool.LINE,"╱","直线");
+        addTool(PdfCanvas.Tool.INK,"〰","手写");
+        addTool(PdfCanvas.Tool.ORIGINAL,"✎","原文");
+        addTool(PdfCanvas.Tool.CROP,"⌗","裁剪");
+        footer.addView(toolScroll,lp(-1,-2));
+        footerScroll=new ScrollView(this);footerScroll.setFillViewport(false);
+        footerScroll.addView(footer,new ScrollView.LayoutParams(-1,-2));
+        controls.addView(footerScroll,lp(-1,-2));
+        workspace.addView(controls,lp(-1,-2));
+        root.addView(workspace,new LinearLayout.LayoutParams(-1,0,1));
+        reflowTools(4);
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->adaptLayout());
+        root.post(this::adaptLayout);
+        canvas.setInk(color,stroke);
+    }
+    private void addTool(PdfCanvas.Tool t,String symbol,String name){
+        TextView v=text(symbol+"\n"+name,12,MUTED,true);v.setGravity(Gravity.CENTER);
+        v.setLineSpacing(dp(3),1);v.setContentDescription(name);
+        v.setBackground(ripple(PAPER,12,0));v.setOnClickListener(w->selectTool(t));
+        v.setMinWidth(dp(48));v.setMinHeight(dp(50));
+        toolButtons.put(t,v);
+    }
+    private void reflowTools(int columns){
+        if(columns==toolColumns)return;
+        toolColumns=columns;
+        for(TextView v:toolButtons.values()){
+            if(v.getParent() instanceof ViewGroup)((ViewGroup)v.getParent()).removeView(v);
+        }
+        toolGrid.removeAllViews();
+        LinearLayout line=null;int i=0;
+        for(TextView v:toolButtons.values()){
+            if(i%columns==0){line=row();toolGrid.addView(line,lp(-1,-2));}
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);
+            p.setMargins(dp(2),dp(2),dp(2),dp(2));
+            line.addView(v,p);i++;
+        }
+        toolGrid.setMinimumWidth(dp(columns*52));
+    }
+    private void adaptLayout(){
+        if(workspace==null||root.getWidth()==0||root.getHeight()==0)return;
+        int w=Math.round((root.getWidth()-root.getPaddingLeft()-root.getPaddingRight())/
+            getResources().getDisplayMetrics().density);
+        int h=Math.round((root.getHeight()-root.getPaddingTop()-root.getPaddingBottom())/
+            getResources().getDisplayMetrics().density);
+        if(w==lastLayoutW&&h==lastLayoutH)return;
+        lastLayoutW=w;lastLayoutH=h;
+        boolean side=LayoutMode.sidePanel(w,h),small=LayoutMode.compact(w,h);
+        if(side!=sidePanel){
+            sidePanel=side;
+            workspace.setOrientation(side?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+            viewport.setLayoutParams(side?new LinearLayout.LayoutParams(0,-1,1):
+                new LinearLayout.LayoutParams(-1,0,1));
+            controls.setLayoutParams(side?lp(dp(256),-1):lp(-1,-2));
+            footerScroll.setLayoutParams(side?new LinearLayout.LayoutParams(-1,0,1):lp(-1,-2));
+            header.setOrientation(side?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+            top.setLayoutParams(side?new LinearLayout.LayoutParams(0,-2,1):lp(-1,-2));
+            LinearLayout.LayoutParams d=side?new LinearLayout.LayoutParams(0,-2,1):lp(-1,-2);
+            if(side)d.leftMargin=dp(16);
+            docrow.setLayoutParams(d);
+            docrow.setPadding(0,side?0:dp(8),0,0);
+        }
+        compact=small;
+        header.setPadding(dp(12),dp(small?6:10),dp(12),dp(small?6:10));
+        mark.setVisibility(w<350||side?View.GONE:View.VISIBLE);
+        prev.setText(small||side?"‹":"‹ 上一页");
+        next.setText(small||side?"›":"下一页 ›");
+        chipScroll.setVisibility(count>0&&!small&&!side?View.VISIBLE:View.GONE);
+        reflowTools(LayoutMode.toolColumns(w,h));
+    }
+    private void enabled(View v,boolean yes){v.setEnabled(yes);v.setAlpha(yes?1f:.42f);}
+    private void refresh(){
+        filename.setText(documentName+(dirty?"  •":""));
+        subline.setText(count==0?"本地文件 · 不上传":
+            count+" 页  ·  "+(editable?(dirty?"未导出修改":"本地文档"):"只读文档"));
+        enabled(open,!busy);enabled(save,count>0&&!busy);
+        enabled(undo,hasUndo&&!busy);enabled(redo,hasRedo&&!busy);
+        enabled(manage,count>0&&editable&&!busy);
+        enabled(prev,count>0&&page>0&&!busy);enabled(next,count>0&&page<count-1&&!busy);
+        enabled(jump,count>0&&!busy);jump.setText(count==0?"0 / 0":(page+1)+" / "+count);
+        enabled(style,count>0&&editable&&!busy);
+        for(Map.Entry<PdfCanvas.Tool,TextView> e:toolButtons.entrySet()){
+            boolean active=e.getKey()==tool;
+            e.getValue().setTextColor(active?BLUE:MUTED);
+            e.getValue().setBackground(ripple(active?PALE:PAPER,12,0));
+            enabled(e.getValue(),count>0&&!busy&&(editable||e.getKey()==PdfCanvas.Tool.BROWSE));
+        }
+        canvas.setEnabled(!busy&&count>0);
+        empty.setVisibility(count==0&&!busy?View.VISIBLE:View.GONE);
+        controls.setVisibility(count>0?View.VISIBLE:View.GONE);
+        rebuildChips();
+    }
+    private void rebuildChips(){
+        pageChips.removeAllViews();
+        if(count==0){chipScroll.setVisibility(View.GONE);return;}
+        chipScroll.setVisibility(compact||sidePanel?View.GONE:View.VISIBLE);
+        int start=Math.max(0,Math.min(page-5,count-11)),end=Math.min(count,start+11);
+        TextView selected=null;
+        for(int i=start;i<end;i++){
+            final int n=i;boolean current=i==page;
+            TextView chip=action(String.valueOf(i+1),current?BLUE:BG,current?Color.WHITE:MUTED,0,()->go(n));
+            chip.setContentDescription("第 "+(i+1)+" 页");
+            LinearLayout.LayoutParams p=lp(dp(44),dp(44));p.rightMargin=dp(6);
+            pageChips.addView(chip,p);enabled(chip,!busy);
+            if(current)selected=chip;
+        }
+        final TextView focus=selected;
+        if(focus!=null)chipScroll.post(()->chipScroll.smoothScrollTo(
+            Math.max(0,focus.getLeft()-chipScroll.getWidth()/2+focus.getWidth()/2),0));
+    }
+    private void applyState(State s){
+        page=PageMath.index(s.page,s.count);count=s.count;editable=s.edit;hasUndo=s.undo;hasRedo=s.redo;
+        if(!editable){releaseImage();tool=PdfCanvas.Tool.BROWSE;canvas.setTool(tool);}
+    }
+    private void setStatus(String s){status.setText(s);}
+    private String toolHelp(){
+        switch(tool){
+            case TEXT:return "轻点页面放置文字";
+            case IMAGE:return "在页面拖出图片区域，或轻点快速放置";
+            case RECT:return "拖动绘制矩形 · 双指缩放";
+            case LINE:return "拖动绘制直线";
+            case INK:return "在页面手写 · 每笔可撤销";
+            case ORIGINAL:return recognitionWarning!=null?recognitionWarning:"点击蓝色文本框，删除或替换原文";
+            case CROP:return "拖出需要保留的区域";
+            default:return "左右滑动翻页 · 双指缩放 · 点击页码跳转";
+        }
+    }
+    private <T> void task(String message,Callable<T> job,Done<T> done){
+        if(busy)return;
+        final int previousPage=page;
+        busy=true;spinner.setVisibility(View.VISIBLE);setStatus(message);refresh();
+        worker.execute(()->{
+            try{
+                T value=job.call();
+                runOnUiThread(()->{
+                    if(destroyed){if(value instanceof Bitmap)((Bitmap)value).recycle();return;}
+                    busy=false;spinner.setVisibility(View.GONE);done.accept(value);refresh();
+                });
+            }catch(Exception|OutOfMemoryError e){
+                final State recovered=new State(editor,previousPage);
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    busy=false;spinner.setVisibility(View.GONE);
+                    applyState(recovered);
+                    if(count==0){documentName="未打开文档";dirty=false;canvas.setPage(null,null);}
+                    refresh();
+                    setStatus(count==0?"请选择 PDF 文件":toolHelp());
+                    if(count>0&&!canvas.hasPage())requestRender(false);
+                    showError(e);
+                });
+            }
+        });
+    }
+    private void showError(Throwable e){
+        String m=e.getMessage();
+        if(e instanceof OutOfMemoryError)m="文件或图片过大，请尝试较小的文件。";
+        if(m==null||m.trim().isEmpty())m=e.getClass().getSimpleName();
+        new AlertDialog.Builder(this).setTitle("操作未完成").setMessage(m)
+            .setPositiveButton("知道了",null).show();
+    }
+    private void requestRender(){requestRender(true);}
+    private void requestRender(boolean resetView){
+        if(count==0||destroyed)return;
+        final int index=page,token=renderGate.issue();
+        final boolean extract=tool==PdfCanvas.Tool.ORIGINAL;
+        recognitionWarning=null;
+        canvas.setPage(null,null,resetView);canvas.setTool(tool);
+        spinner.setVisibility(View.VISIBLE);setStatus("正在加载第 "+(index+1)+" 页…");
+        worker.execute(()->{
+            if(!renderGate.isCurrent(token))return;
+            try{
+                PdfEditor.Rendered rendered=editor.render(index,extract);
+                runOnUiThread(()->{
+                    if(destroyed||!renderGate.isCurrent(token)){
+                        rendered.bitmap.recycle();return;
+                    }
+                    canvas.setPage(rendered.bitmap,rendered.runs,false);canvas.setTool(tool);
+                    recognitionWarning=rendered.textWarning;
+                    spinner.setVisibility(busy?View.VISIBLE:View.GONE);setStatus(toolHelp());
+                });
+            }catch(Exception|OutOfMemoryError e){
+                runOnUiThread(()->{
+                    if(destroyed||!renderGate.isCurrent(token))return;
+                    spinner.setVisibility(View.GONE);
+                    setStatus("此页渲染失败，可继续翻页");showError(e);
+                });
+            }
+        });
+    }
+    private void go(int requested){
+        if(busy||count==0)return;
+        int n=PageMath.index(requested,count);
+        if(n==page&&canvas.hasPage())return;
+        page=n;refresh();requestRender();
+    }
+    @Override public void turn(int delta){go(page+delta);}
+    private void jumpDialog(){numberDialog("跳转到页面","输入 1–"+count+" 的页码",page+1,n->go(n-1));}
+    private void numberDialog(String title,String hint,int value,Done<Integer> done){
+        EditText input=new EditText(this);input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setSingleLine(true);input.setText(String.valueOf(value));input.selectAll();
+        LinearLayout box=dialogBox();box.addView(text(hint,13,MUTED,false),lp(-1,dp(28)));
+        box.addView(input,lp(-1,-2));
+        AlertDialog d=new AlertDialog.Builder(this).setTitle(title).setView(box)
+            .setNegativeButton("取消",null).setPositiveButton("确定",null).create();
+        d.setOnShowListener(v->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+            try{
+                int n=Integer.parseInt(input.getText().toString());
+                if(n<1||n>count){input.setError("请输入有效页码");return;}
+                d.dismiss();done.accept(n);
+            }catch(NumberFormatException e){input.setError("请输入页码");}
+        }));d.show();
+    }
+    private LinearLayout dialogBox(){
+        LinearLayout b=column();b.setPadding(dp(24),dp(8),dp(24),dp(8));return b;
+    }
+    private void choosePdf(){
+        if(busy||destroyed)return;
+        Runnable picker=()->{
+            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("application/pdf");
+            i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,OPEN);
+        };
+        if(dirty)new AlertDialog.Builder(this).setTitle("打开新文件？")
+            .setMessage("当前修改尚未导出。继续打开会丢弃这些修改。")
+            .setNegativeButton("取消",null).setPositiveButton("继续",(d,w)->picker.run()).show();
+        else picker.run();
+    }
+    private void chooseSave(){
+        if(count==0||busy)return;
+        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("application/pdf");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.putExtra(Intent.EXTRA_TITLE,documentName.replaceFirst("(?i)\\.pdf$","")+"_edited.pdf");
+        startActivityForResult(i,SAVE);
+    }
+    private String name(Uri uri){
+        try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
+            if(c!=null&&c.moveToFirst()&&c.getString(0)!=null&&!c.getString(0).trim().isEmpty())return c.getString(0);
+        }catch(Exception ignored){}
+        return "document.pdf";
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(result!=RESULT_OK||data==null||data.getData()==null)return;
+        Uri uri=data.getData();
+        if(request==OPEN){
+            final String n=name(uri);
+            renderGate.invalidate();
+            task("正在打开 PDF…",()->{
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    if(in==null)throw new IOException("无法读取文件");
+                    editor.open(in);return new State(editor,0);
+                }
+            },s->{
+                releaseImage();applyState(s);documentName=n;dirty=false;
+                tool=PdfCanvas.Tool.BROWSE;refresh();requestRender();
+            });
+        }else if(request==SAVE){
+            task("正在导出 PDF…",()->{
+                File f=editor.exportTemp();
+                try(InputStream in=new FileInputStream(f);
+                    OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                    if(out==null)throw new IOException("无法写入目标文件");
+                    byte[] buffer=new byte[65536];int read;
+                    while((read=in.read(buffer))!=-1)out.write(buffer,0,read);
+                    out.flush();return true;
+                }finally{f.delete();}
+            },ok->{dirty=false;setStatus("已导出 PDF 副本");Toast.makeText(this,"PDF 已保存",Toast.LENGTH_LONG).show();});
+        }else if(request==IMAGE){
+            task("正在读取图片…",()->decodeImage(uri),bitmap->{
+                releaseImage();pendingImage=bitmap;tool=PdfCanvas.Tool.IMAGE;
+                canvas.setTool(tool);setStatus(toolHelp());
+            });
+        }
+    }
+    private Bitmap decodeImage(Uri uri)throws IOException{
+        BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
+        try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,options);}
+        if(options.outWidth<=0||options.outHeight<=0)throw new IOException("无法识别图片");
+        int sample=1;while(Math.max(options.outWidth,options.outHeight)/sample>1800)sample*=2;
+        options.inSampleSize=sample;options.inJustDecodeBounds=false;
+        try(InputStream in=getContentResolver().openInputStream(uri)){
+            Bitmap b=BitmapFactory.decodeStream(in,null,options);
+            if(b==null)throw new IOException("图片解码失败");return b;
+        }
+    }
+    private void releaseImage(){if(pendingImage!=null){pendingImage.recycle();pendingImage=null;}}
+    private void selectTool(PdfCanvas.Tool t){
+        if(busy||count==0||(!editable&&t!=PdfCanvas.Tool.BROWSE))return;
+        if(t==PdfCanvas.Tool.IMAGE){
+            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");
+            i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMAGE);return;
+        }
+        if(tool==PdfCanvas.Tool.IMAGE)releaseImage();
+        tool=t;canvas.setTool(t);refresh();setStatus(toolHelp());
+        if(t==PdfCanvas.Tool.ORIGINAL)requestRender(false);
+    }
+    private void mutate(String message,PdfEditor.Change change){
+        if(busy||count==0||!editable)return;
+        final int current=page;
+        renderGate.invalidate();
+        canvas.setPage(null,null,false);
+        task(message,()->new State(editor,editor.change(current,change)),s->{
+            applyState(s);dirty=true;refresh();requestRender(s.page!=current);
+        });
+    }
+    private void history(boolean forward){
+        if(busy||count==0)return;
+        final int current=page;renderGate.invalidate();canvas.setPage(null,null,false);
+        task(forward?"正在重做…":"正在撤销…",()->new State(editor,
+            forward?editor.redo(current):editor.undo(current)),s->{
+            applyState(s);dirty=true;refresh();requestRender();
+        });
+    }
+    private void pageManager(){
+        if(count==0||busy||!editable)return;
+        final int p=page;
+        String[] items={"移动到指定页码","复制当前页","删除当前页","顺时针旋转 90°",
+            "逆时针旋转 90°","裁剪当前页"};
+        new AlertDialog.Builder(this).setTitle("管理第 "+(p+1)+" 页")
+            .setItems(items,(d,w)->{
+                switch(w){
+                    case 0:numberDialog("移动页面","移动到 1–"+count+" 中的位置",p+1,n->{
+                        if(n-1!=p)mutate("正在移动页面…",()->editor.move(p,n-1));
+                    });break;
+                    case 1:mutate("正在复制页面…",()->editor.duplicate(p));break;
+                    case 2:
+                        if(count<=1){Toast.makeText(this,"至少保留一页",Toast.LENGTH_SHORT).show();break;}
+                        new AlertDialog.Builder(this).setTitle("删除第 "+(p+1)+" 页？")
+                            .setMessage("删除后可使用撤销恢复。").setNegativeButton("取消",null)
+                            .setPositiveButton("删除",(a,b)->mutate("正在删除页面…",()->editor.delete(p))).show();break;
+                    case 3:mutate("正在旋转…",()->editor.rotate(p,90));break;
+                    case 4:mutate("正在旋转…",()->editor.rotate(p,-90));break;
+                    case 5:selectTool(PdfCanvas.Tool.CROP);break;
+                }
+            }).setNegativeButton("关闭",null).show();
+    }
+    private void styleDialog(){
+        LinearLayout box=dialogBox();
+        box.addView(text("颜色",13,MUTED,true),lp(-1,dp(30)));
+        LinearLayout colors=row();
+        int[] choices={0xff26354d,0xff2863e8,0xffdc4b4b,0xff17865b,0xffb87513,0xff000000};
+        final int[] selected={color};
+        for(int c:choices){
+            TextView dot=action(c==color?"✓":"",c,Color.WHITE,0,()->{});
+            dot.setContentDescription(String.format(java.util.Locale.ROOT,"颜色 #%06X",c&0xffffff));
+            dot.setOnClickListener(v->{
+                selected[0]=c;for(int j=0;j<colors.getChildCount();j++){
+                    View child=colors.getChildAt(j);
+                    if(child instanceof TextView)((TextView)child).setText(child==dot?"✓":"");
+                }
+            });
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(42),1);
+            p.rightMargin=dp(4);colors.addView(dot,p);
+        }
+        box.addView(colors,lp(-1,-2));
+        TextView widthLabel=text("线宽  "+stroke+" pt",13,MUTED,true);box.addView(widthLabel,lp(-1,dp(34)));
+        SeekBar width=new SeekBar(this);width.setMax(19);width.setProgress(Math.round(stroke)-1);
+        width.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar b,int v,boolean user){widthLabel.setText("线宽  "+(v+1)+" pt");}
+            public void onStartTrackingTouch(SeekBar b){} public void onStopTrackingTouch(SeekBar b){}
+        });box.addView(width,lp(-1,-2));
+        new AlertDialog.Builder(this).setTitle("编辑样式").setView(box).setNegativeButton("取消",null)
+            .setPositiveButton("应用",(d,w)->{color=selected[0];stroke=width.getProgress()+1;canvas.setInk(color,stroke);}).show();
+    }
+    @Override public void tap(float u,float v){
+        if(busy||!canvas.hasPage()||!editable)return;
+        if(tool==PdfCanvas.Tool.TEXT)textDialog(u,v,null);
+        else if(tool==PdfCanvas.Tool.ORIGINAL){
+            PdfEditor.TextRun chosen=null;float area=Float.MAX_VALUE;
+            for(PdfEditor.TextRun r:canvas.runs()){
+                RectF b=new RectF(r.bounds);b.inset(-.009f,-.009f);
+                if(b.contains(u,v)&&r.bounds.width()*r.bounds.height()<area){
+                    chosen=r;area=r.bounds.width()*r.bounds.height();
+                }
+            }
+            if(chosen==null)Toast.makeText(this,"请点击蓝色原文框",Toast.LENGTH_SHORT).show();
+            else textDialog(chosen.baselineX,chosen.baselineY,chosen);
+        }else if(tool==PdfCanvas.Tool.IMAGE&&pendingImage!=null){
+            float left=Math.min(u,.72f),top=Math.min(v,.72f);
+            placeImage(new RectF(left,top,left+.28f,top+.28f));
+        }else if(tool==PdfCanvas.Tool.INK){
+            final int p=page,c=color;final float width=stroke;
+            List<float[]> pts=Arrays.asList(new float[]{u,v},new float[]{Math.min(1,u+.001f),v});
+            mutate("正在添加手写…",()->editor.shape(p,"ink",pts,c,width));
+        }
+    }
+    private void textDialog(float u,float v,PdfEditor.TextRun original){
+        LinearLayout box=dialogBox();
+        if(original!=null){
+            TextView note=text("选中的是一个 PDF 文本绘制片段。替换会移除该片段，再写入新文字。",12,MUTED,false);
+            note.setPadding(0,0,0,dp(8));box.addView(note,lp(-1,-2));
+        }
+        EditText input=new EditText(this);input.setHint("输入文字");
+        input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setMinLines(2);input.setMaxLines(5);
+        if(original!=null){input.setText(original.text);input.selectAll();}
+        box.addView(input,lp(-1,-2));
+        box.addView(text("字号（pt）",13,MUTED,false),lp(-1,dp(30)));
+        EditText size=new EditText(this);size.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        size.setSingleLine(true);size.setText(String.valueOf(original==null?textSize:original.fontSize));
+        box.addView(size,lp(-1,-2));
+        AlertDialog.Builder builder=new AlertDialog.Builder(this)
+            .setTitle(original==null?"添加文字":"修改原文").setView(box)
+            .setNegativeButton("取消",null).setPositiveButton(original==null?"添加":"替换",null);
+        if(original!=null)builder.setNeutralButton("删除原文",(d,w)->{
+            final int p=page;mutate("正在删除原文…",()->editor.replace(p,original,"",original.fontSize,color));
+        });
+        AlertDialog dialog=builder.create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+            float s;
+            try{s=Float.parseFloat(size.getText().toString());}
+            catch(NumberFormatException e){size.setError("请输入字号");return;}
+            if(!Float.isFinite(s)||s<4||s>144){size.setError("字号范围 4–144");return;}
+            String value=input.getText().toString();
+            if(value.trim().isEmpty()){input.setError("请输入文字，或使用删除原文");return;}
+            if(value.length()>1000){input.setError("每次最多 1000 个字符");return;}
+            final int p=page,c=color;final float font=s;textSize=s;dialog.dismiss();
+            mutate(original==null?"正在添加文字…":"正在替换原文…",()->original==null?
+                editor.text(p,u,v,value,font,c):editor.replace(p,original,value,font,c));
+        }));dialog.show();
+    }
+    @Override public void gesture(PdfCanvas.Tool t,List<float[]> pts){
+        if(busy||!editable||!canvas.hasPage()||pts.size()<2)return;
+        float[] a=pts.get(0),b=pts.get(pts.size()-1);
+        RectF r=new RectF(Math.min(a[0],b[0]),Math.min(a[1],b[1]),
+            Math.max(a[0],b[0]),Math.max(a[1],b[1]));
+        final int p=page,c=color;final float width=stroke;
+        if(t==PdfCanvas.Tool.CROP){
+            if(r.width()<.025f||r.height()<.025f)return;
+            new AlertDialog.Builder(this).setTitle("裁剪当前页？")
+                .setMessage("保留选中区域。裁剪修改 CropBox，不是安全删除。")
+                .setNegativeButton("取消",null).setPositiveButton("裁剪",(d,w)->
+                    mutate("正在裁剪…",()->editor.crop(p,r))).show();
+        }else if(t==PdfCanvas.Tool.IMAGE){
+            if(r.width()>.01f&&r.height()>.01f)placeImage(r);
+        }else if(t==PdfCanvas.Tool.RECT||t==PdfCanvas.Tool.LINE||t==PdfCanvas.Tool.INK){
+            String kind=t==PdfCanvas.Tool.RECT?"rect":t==PdfCanvas.Tool.LINE?"line":"ink";
+            mutate("正在添加内容…",()->editor.shape(p,kind,pts,c,width));
+        }
+    }
+    private void placeImage(RectF r){
+        if(pendingImage==null)return;
+        final Bitmap b=pendingImage;final int p=page;
+        // Keep the selected bitmap until the serial worker has finished with it.
+        pendingImage=null;tool=PdfCanvas.Tool.BROWSE;canvas.setTool(tool);
+        mutate("正在插入图片…",()->{
+            try{return editor.image(p,b,r);}finally{b.recycle();}
+        });
+    }
+    @Override public void onBackPressed(){
+        if(busy){Toast.makeText(this,"请等待当前操作完成",Toast.LENGTH_SHORT).show();return;}
+        if(dirty)new AlertDialog.Builder(this).setTitle("退出编辑？").setMessage("尚未导出修改。")
+            .setNegativeButton("继续编辑",null).setPositiveButton("退出",(d,w)->finish()).show();
+        else super.onBackPressed();
+    }
+    @Override protected void onDestroy(){
+        destroyed=true;renderGate.invalidate();releaseImage();canvas.setPage(null,null);
+        worker.execute(()->{try{editor.close();}catch(IOException ignored){}});worker.shutdown();
+        super.onDestroy();
+    }
+}
