@@ -207,4 +207,112 @@ public class PdfEditorDeviceTest {
             finally{r.recycle();}
         }
     }
+
+    private PdfEditor.TextRun findText(PdfEditor editor,int page,String value)throws Exception{
+        PdfEditor.Rendered r=editor.render(page,true);
+        try{return r.runs.stream().filter(x->x.text.equals(value)).findFirst().orElseThrow(AssertionError::new);}
+        finally{r.recycle();}
+    }
+    private int darkPixels(Bitmap bitmap,RectF bounds){
+        int left=Math.max(0,(int)(bounds.left*bitmap.getWidth()));
+        int right=Math.min(bitmap.getWidth(),(int)Math.ceil(bounds.right*bitmap.getWidth()));
+        int top=Math.max(0,(int)(bounds.top*bitmap.getHeight()));
+        int bottom=Math.min(bitmap.getHeight(),(int)Math.ceil(bounds.bottom*bitmap.getHeight()));
+        int count=0;
+        for(int y=top;y<bottom;y++)for(int x=left;x<right;x++){
+            int color=bitmap.getPixel(x,y);
+            if(Color.red(color)<160&&Color.green(color)<160&&Color.blue(color)<160)count++;
+        }
+        return count;
+    }
+    @Test public void repeatChineseEditsManualLinesMoveAndReopen()throws Exception{
+        try(PdfEditor editor=new PdfEditor(context())){
+            editor.open(new ByteArrayInputStream(fixture()));
+            PdfEditor.TextRun original=findText(editor,0,"Keep this text");
+            editor.change(0,()->editor.replace(0,original,"第一行\n第二行",0xff000000));
+            PdfEditor.TextRun first=findText(editor,0,"第一行\n第二行");
+            assertNotNull(first.editId);
+            assertEquals(original.fontSize,first.fontSize,.02f);
+            assertTrue(first.bounds.height()>original.bounds.height());
+            editor.change(0,()->editor.replace(0,first,"再次修改\n\n第三行",first.color));
+            PdfEditor.TextRun second=findText(editor,0,"再次修改\n\n第三行");
+            assertEquals(first.editId,second.editId);
+            assertTrue(second.bounds.height()>first.bounds.height());
+            editor.change(0,()->editor.moveText(0,second,.2f,.2f));
+            PdfEditor.TextRun moved=findText(editor,0,second.text);
+            assertEquals(second.editId,moved.editId);
+            assertEquals(second.baselineX+.2f,moved.baselineX,.001f);
+            assertEquals(second.baselineY+.2f,moved.baselineY,.001f);
+            assertEquals(second.bounds.width(),moved.bounds.width(),.001f);
+            PdfEditor.Rendered r=editor.render(0,true);
+            try{
+                assertTrue(darkPixels(r.bitmap,moved.bounds)>0);
+                float advance=moved.bounds.height()/(2*TextBlockLayout.LINE_SPACING+1.15f)
+                    *TextBlockLayout.LINE_SPACING;
+                RectF firstLine=new RectF(moved.bounds.left,moved.bounds.top,moved.bounds.right,
+                    moved.bounds.top+advance);
+                RectF thirdLine=new RectF(firstLine);thirdLine.offset(0,2*advance);
+                assertTrue("first line rendered",darkPixels(r.bitmap,firstLine)>0);
+                assertTrue("third line rendered after blank line",darkPixels(r.bitmap,thirdLine)>0);
+                assertEquals(0,darkPixels(r.bitmap,second.bounds));
+                assertEquals(1,r.runs.stream().filter(x->moved.editId.equals(x.editId)).count());
+                assertTrue(r.runs.stream().noneMatch(x->x.text.equals("Keep this text")));
+            }finally{r.recycle();}
+            editor.undo(0);
+            assertEquals(second.baselineX,findText(editor,0,second.text).baselineX,.001f);
+            editor.redo(0);
+            assertEquals(moved.baselineX,findText(editor,0,moved.text).baselineX,.001f);
+            File exported=editor.exportTemp();
+            try(PdfEditor reopened=new PdfEditor(context());InputStream in=new FileInputStream(exported)){
+                reopened.open(in);
+                PdfEditor.TextRun saved=findText(reopened,0,moved.text);
+                assertEquals(moved.editId,saved.editId);
+                assertEquals(moved.baselineY,saved.baselineY,.001f);
+                reopened.change(0,()->reopened.replace(0,saved,"再修改\n可以",saved.color));
+                PdfEditor.TextRun edited=findText(reopened,0,"再修改\n可以");
+                assertEquals(saved.editId,edited.editId);
+                reopened.change(0,()->reopened.duplicate(0));
+                PdfEditor.TextRun copied=findText(reopened,1,edited.text);
+                reopened.change(1,()->reopened.replace(1,copied,"副本",copied.color));
+                findText(reopened,0,edited.text);findText(reopened,1,"副本");
+                PdfEditor.TextRun copy=findText(reopened,1,"副本");
+                reopened.change(1,()->reopened.replace(1,copy,"",copy.color));
+                r=reopened.render(1,true);
+                try{assertTrue(r.runs.stream().noneMatch(x->copy.editId.equals(x.editId)));}
+                finally{r.recycle();}
+                findText(reopened,0,edited.text);
+            }finally{exported.delete();}
+        }
+    }
+    @Test public void moveUnmodifiedOriginalAndRepeatLatinEdits()throws Exception{
+        try(PdfEditor editor=new PdfEditor(context())){
+            editor.open(new ByteArrayInputStream(fixture()));
+            PdfEditor.TextRun raw=findText(editor,0,"Page 1");
+            editor.change(0,()->editor.moveText(0,raw,.15f,.2f));
+            PdfEditor.TextRun moved=findText(editor,0,"Page 1");
+            assertNotNull(moved.editId);
+            assertEquals(raw.baselineX+.15f,moved.baselineX,.001f);
+            assertEquals(raw.baselineY+.2f,moved.baselineY,.001f);
+            assertEquals(raw.color,moved.color);
+            for(int k=0;k<12;k++){
+                final PdfEditor.TextRun current=moved;final String next="Line "+k+"\nA";
+                editor.change(0,()->editor.replace(0,current,next,current.color));
+                moved=findText(editor,0,next);
+                assertEquals(current.editId,moved.editId);
+                assertEquals(current.fontSize,moved.fontSize,.001f);
+            }
+            PdfEditor.Rendered r=editor.render(0,true);
+            try{
+                assertEquals(2,r.runs.size()); // managed block + untouched original line
+                assertTrue(r.runs.stream().anyMatch(x->x.text.equals("Keep this text")));
+            }finally{r.recycle();}
+            File exported=editor.exportTemp();
+            try(PDDocument doc=PDDocument.load(exported)){
+                PDFTextStripper stripper=new PDFTextStripper();stripper.setStartPage(1);stripper.setEndPage(1);
+                String text=stripper.getText(doc);
+                assertTrue(text.contains("Line 11"));assertFalse(text.contains("Page 1"));
+                assertTrue(text.contains("Keep this text"));
+            }finally{exported.delete();}
+        }
+    }
 }

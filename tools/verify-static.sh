@@ -7,10 +7,11 @@ src=app/src/main/java/com/paperflow/editor
 javac -d "$tmp" tools/ParseSources.java
 mapfile -t sources < <(find app/src -name '*.java' | sort)
 java -cp "$tmp" ParseSources "${sources[@]}"
-javac -encoding UTF-8 -d "$tmp" "$src/PageMath.java" "$src/RenderGate.java" "$src/LayoutMode.java" "$src/ImageTransform.java" "$src/OriginalTextFit.java" tools/RegressionChecks.java app/src/test/java/com/paperflow/editor/ImageTransformChecks.java app/src/test/java/com/paperflow/editor/OriginalTextFitChecks.java
+javac -encoding UTF-8 -d "$tmp" "$src/PageMath.java" "$src/RenderGate.java" "$src/LayoutMode.java" "$src/ImageTransform.java" "$src/OriginalTextFit.java" "$src/TextBlockLayout.java" tools/RegressionChecks.java app/src/test/java/com/paperflow/editor/ImageTransformChecks.java app/src/test/java/com/paperflow/editor/OriginalTextFitChecks.java app/src/test/java/com/paperflow/editor/TextBlockLayoutChecks.java
 java -cp "$tmp" com.paperflow.editor.RegressionChecks
 java -cp "$tmp" com.paperflow.editor.ImageTransformChecks
 java -cp "$tmp" com.paperflow.editor.OriginalTextFitChecks
+java -cp "$tmp" com.paperflow.editor.TextBlockLayoutChecks
 
 if grep -Eq 'android\.graphics\.Insets|WindowInsetsController|WindowInsets\.Type|setDecorFitsSystemWindows' app/src/main/java/com/paperflow/editor/MainActivity.java; then
   echo "API 30 framework references must stay isolated in SystemBarCompat.Api30"

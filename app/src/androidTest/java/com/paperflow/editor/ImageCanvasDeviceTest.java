@@ -15,10 +15,14 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public class ImageCanvasDeviceTest {
     private static final class Events implements PdfCanvas.Listener{
-        int turns,changes;String selection;
+        int turns,changes,taps,textMoves;String selection;
+        PdfEditor.TextRun movedText;float dx,dy;
         RectF area;float angle;
         public void turn(int delta){turns++;}
-        public void tap(float u,float v){}
+        public void tap(float u,float v){taps++;}
+        public void textMoved(PdfEditor.TextRun run,float dx,float dy){
+            textMoves++;movedText=run;this.dx=dx;this.dy=dy;
+        }
         public void gesture(PdfCanvas.Tool tool,List<float[]> points){}
         public void imageSelected(String id){selection=id;}
         public void imageChanged(String id,RectF a,float angle){
@@ -71,6 +75,40 @@ public class ImageCanvasDeviceTest {
                 assertEquals(3,events.changes);assertEquals(90f,events.angle,.2f);
                 drag(canvas,cx,cy,cx-25*density,cy,MotionEvent.ACTION_CANCEL);
                 assertEquals(3,events.changes);assertEquals(0,events.turns);
+            }finally{canvas.setPage(null,null);}
+        });
+    }
+
+    @Test public void originalTextTapDragAndCancel(){
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(()->{
+            Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
+            float density=ctx.getResources().getDisplayMetrics().density;
+            Events events=new Events();PdfCanvas canvas=new PdfCanvas(ctx,events);
+            int w=Math.round(360*density),h=Math.round(520*density);
+            canvas.layout(0,0,w,h);
+            float fit=Math.min((w-24*density)/300,(h-24*density)/400);
+            float pw=300*fit,ph=400*fit,left=(w-pw)/2,top=(h-ph)/2;
+            RectF area=new RectF(.2f,.3f,.7f,.4f);
+            PdfEditor.TextRun run=new PdfEditor.TextRun("text","第一行\n第二行",area,.2f,.34f,
+                12,150,1,0xff000000);
+            float cx=left+area.centerX()*pw,cy=top+area.centerY()*ph;
+            try{
+                canvas.setPage(Bitmap.createBitmap(300,400,Bitmap.Config.ARGB_8888),
+                    Collections.singletonList(run),true);
+                canvas.setTool(PdfCanvas.Tool.ORIGINAL);
+                drag(canvas,cx,cy,cx,cy,MotionEvent.ACTION_UP);
+                assertEquals(1,events.taps);assertEquals(0,events.textMoves);
+                drag(canvas,cx,cy,cx+20*density,cy+30*density,MotionEvent.ACTION_UP);
+                assertEquals(1,events.textMoves);assertEquals(1,events.taps);
+                assertSame(run,events.movedText);
+                assertEquals(20*density/pw,events.dx,.002f);
+                assertEquals(30*density/ph,events.dy,.002f);
+                drag(canvas,cx,cy,cx-1000*density,cy+1000*density,MotionEvent.ACTION_UP);
+                assertEquals(2,events.textMoves);
+                assertEquals(-area.left,events.dx,.002f);
+                assertEquals(1-area.bottom,events.dy,.002f);
+                drag(canvas,cx,cy,cx+30*density,cy,MotionEvent.ACTION_CANCEL);
+                assertEquals(2,events.textMoves);assertEquals(0,events.turns);
             }finally{canvas.setPage(null,null);}
         });
     }

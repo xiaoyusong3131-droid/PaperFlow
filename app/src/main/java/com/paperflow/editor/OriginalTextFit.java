@@ -11,7 +11,7 @@ final class OriginalTextFit {
         return Float.isFinite(fallback)&&fallback>0?fallback:0;
     }
     static final class TooLong extends IllegalArgumentException{
-        TooLong(){super("替换文字比原文长太多，请缩短内容后再试。已保留原文字号。");}
+        TooLong(){super("单行替换文字比原文长太多，请换行或缩短内容。已保留原文字号。");}
     }
     static float horizontalScale(float originalWidth,float originalMeasured,
                                  float replacementMeasured,float available){

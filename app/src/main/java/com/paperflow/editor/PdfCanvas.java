@@ -15,6 +15,7 @@ final class PdfCanvas extends View {
         void gesture(Tool tool,List<float[]> points);
         void imageSelected(String id);
         void imageChanged(String id,RectF area,float angle);
+        void textMoved(PdfEditor.TextRun run,float dx,float dy);
     }
     private final Listener listener;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
@@ -31,6 +32,9 @@ final class PdfCanvas extends View {
     private static final int BLUE=0xff2863e8;
     private static final int[][] CORNERS={{-1,-1},{1,-1},{1,1},{-1,1}};
     private List<PdfEditor.TextRun> runs=Collections.emptyList();
+    private PdfEditor.TextRun draggedText;
+    private boolean textDragging;
+    private float textDx,textDy;
     private Tool tool=Tool.BROWSE;
     private float zoom=1,offsetX=0,offsetY=0;
     private float downX,downY,lastX,lastY,lastFocusX,lastFocusY;
@@ -46,7 +50,7 @@ final class PdfCanvas extends View {
         setLayerType(View.LAYER_TYPE_SOFTWARE,null);
         scaler=new ScaleGestureDetector(context,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
             @Override public boolean onScaleBegin(ScaleGestureDetector d){
-                multi=true;points.clear();cancelImageGesture();
+                multi=true;points.clear();cancelImageGesture();cancelTextGesture();
                 lastFocusX=d.getFocusX();lastFocusY=d.getFocusY();
                 invalidate();return bitmap!=null;
             }
@@ -91,20 +95,21 @@ final class PdfCanvas extends View {
         if(imageBitmap!=null&&imageBitmap!=layer)imageBitmap.recycle();
         bitmap=next;runs=text==null?Collections.emptyList():text;
         images=items;selectedImage=selected;imageBitmap=layer;
-        cancelImageGesture();
+        cancelImageGesture();cancelTextGesture();
         if(resetView){zoom=1;offsetX=offsetY=0;}
         if(next!=null)constrain();
         points.clear();started=false;multi=true;
         disallowIntercept(false);invalidate();
     }
     void setTool(Tool t){
-        if(tool!=t){cancelImageGesture();points.clear();started=false;multi=true;}
+        if(tool!=t){cancelImageGesture();cancelTextGesture();points.clear();started=false;multi=true;}
         tool=t;invalidate();
     }
     private void disallowIntercept(boolean disallow){
         if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(disallow);
     }
     private void cancelImageGesture(){imageDrag=null;gestureStart=null;gesturePage=null;preview=null;}
+    private void cancelTextGesture(){draggedText=null;textDragging=false;textDx=textDy=0;}
     void setInk(int c,float w){ink=c;stroke=w;invalidate();}
     private float dp(float n){return n*density;}
     private RectF pageRect(){
@@ -123,7 +128,7 @@ final class PdfCanvas extends View {
         offsetY=Math.max(-maxY,Math.min(maxY,offsetY));
     }
     @Override protected void onSizeChanged(int w,int h,int oldW,int oldH){
-        if(imageDrag!=null){cancelImageGesture();multi=true;}
+        if(imageDrag!=null||draggedText!=null){cancelImageGesture();cancelTextGesture();multi=true;}
         constrain();
     }
     private float[] point(float x,float y){
@@ -149,11 +154,25 @@ final class PdfCanvas extends View {
         }
         if(tool==Tool.ORIGINAL){
             for(PdfEditor.TextRun run:runs){
-                RectF b=new RectF(px(r,run.bounds.left),py(r,run.bounds.top),
-                    px(r,run.bounds.right),py(r,run.bounds.bottom));
+                if(textDragging&&run==draggedText)continue;
+                RectF b=textRect(r,run);
                 paint.setStyle(Paint.Style.FILL);paint.setColor(0x262863e8);c.drawRect(b,paint);
                 paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(0x992863e8);
                 c.drawRect(b,paint);
+            }
+            if(textDragging&&draggedText!=null){
+                // A translucent pixel preview follows the finger. The original
+                // remains in the page bitmap until the PDF worker commits the move.
+                RectF target=textRect(r,draggedText);
+                float dx=textDx*r.width(),dy=textDy*r.height();
+                target.offset(dx,dy);
+                c.save();c.clipRect(target);c.translate(dx,dy);
+                paint.setStyle(Paint.Style.FILL);paint.setColor(Color.WHITE);paint.setAlpha(205);
+                c.drawBitmap(bitmap,null,r,paint);paint.setAlpha(255);c.restore();
+                paint.setStyle(Paint.Style.FILL);paint.setColor(0x182863e8);c.drawRect(target,paint);
+                paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(3));paint.setColor(Color.WHITE);
+                c.drawRect(target,paint);paint.setStrokeWidth(dp(1.6f));paint.setColor(BLUE);
+                c.drawRect(target,paint);
             }
         }
         if(points.size()>=2){
@@ -329,12 +348,86 @@ final class PdfCanvas extends View {
             default:return true;
         }
     }
+    private RectF textRect(RectF page,PdfEditor.TextRun run){
+        return new RectF(px(page,run.bounds.left),py(page,run.bounds.top),
+            px(page,run.bounds.right),py(page,run.bounds.bottom));
+    }
+    PdfEditor.TextRun textAt(float u,float v){
+        PdfEditor.TextRun best=null;float area=Float.MAX_VALUE;
+        // Prefer actual hit boxes over expanded touch targets. Managed
+        // multiline blocks stay whole and are never split into individual lines.
+        for(int pass=0;pass<2;pass++){
+            for(PdfEditor.TextRun run:runs){
+                RectF b=new RectF(run.bounds);
+                if(pass==1)b.inset(-.006f,-.006f);
+                float a=run.bounds.width()*run.bounds.height();
+                if(b.contains(u,v)&&(best==null||
+                    (run.editId!=null&&best.editId==null)||
+                    ((run.editId==null)==(best.editId==null)&&a<area))){
+                    best=run;area=a;
+                }
+            }
+            if(best!=null)return best;
+        }
+        return null;
+    }
+    private void updateTextGesture(float x,float y){
+        if(draggedText==null)return;
+        RectF r=pageRect();
+        if(r.width()<=0||r.height()<=0)return;
+        textDx=TextBlockLayout.move(draggedText.bounds.left,draggedText.bounds.right,
+            (x-downX)/r.width());
+        textDy=TextBlockLayout.move(draggedText.bounds.top,draggedText.bounds.bottom,
+            (y-downY)/r.height());
+    }
+    private boolean textTouch(MotionEvent e){
+        scaler.onTouchEvent(e);
+        float x=e.getX(),y=e.getY();
+        switch(e.getActionMasked()){
+            case MotionEvent.ACTION_DOWN:
+                disallowIntercept(true);downX=lastX=x;downY=lastY=y;multi=false;
+                cancelTextGesture();started=pageRect().contains(x,y);
+                if(started){float[] p=point(x,y);draggedText=textAt(p[0],p[1]);}
+                return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                multi=true;cancelTextGesture();invalidate();return true;
+            case MotionEvent.ACTION_MOVE:
+                if(multi||scaler.isInProgress())return true;
+                if(draggedText!=null){
+                    if(Math.hypot(x-downX,y-downY)>=dp(8))textDragging=true;
+                    if(textDragging)updateTextGesture(x,y);
+                }else if(zoom>1.001f){
+                    offsetX+=x-lastX;offsetY+=y-lastY;constrain();
+                }
+                lastX=x;lastY=y;invalidate();return true;
+            case MotionEvent.ACTION_UP:
+                disallowIntercept(false);
+                if(!multi){
+                    float distance=(float)Math.hypot(x-downX,y-downY);
+                    if(draggedText!=null&&(textDragging||distance>=dp(8))){
+                        updateTextGesture(x,y);
+                        PdfEditor.TextRun run=draggedText;float dx=textDx,dy=textDy;
+                        cancelTextGesture();
+                        if(Math.abs(dx)>.00001f||Math.abs(dy)>.00001f)
+                            listener.textMoved(run,dx,dy);
+                    }else if(started&&distance<dp(8)){
+                        float[] p=point(downX,downY);cancelTextGesture();
+                        listener.tap(p[0],p[1]);performClick();
+                    }
+                }
+                cancelTextGesture();invalidate();return true;
+            case MotionEvent.ACTION_CANCEL:
+                disallowIntercept(false);cancelTextGesture();multi=false;invalidate();return true;
+            default:return true;
+        }
+    }
     @Override public boolean onTouchEvent(android.view.MotionEvent e){
         if(bitmap==null||!isEnabled()){
             if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);
             return false;
         }
         if(tool==Tool.IMAGE_EDIT)return imageTouch(e);
+        if(tool==Tool.ORIGINAL)return textTouch(e);
         scaler.onTouchEvent(e);
         float x=e.getX(),y=e.getY();
         switch(e.getActionMasked()){

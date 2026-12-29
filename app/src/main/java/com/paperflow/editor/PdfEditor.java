@@ -55,9 +55,17 @@ final class PdfEditor implements Closeable {
         final String text;
         final RectF bounds;
         final float baselineX, baselineY, fontSize, adjustment;
-        TextRun(int o, String t, RectF b, float x, float y, float s, float a) {
-            ordinal=o; shifts.put(o,a); text=t; bounds=b; baselineX=x; baselineY=y;
-            fontSize=s; adjustment=a;
+        final String editId;
+        final float preferredWidth, baseScale;
+        final int color;
+        TextRun(int o,String t,RectF b,float x,float y,float s,float a,int color){
+            ordinal=o;shifts.put(o,a);text=t;bounds=b;baselineX=x;baselineY=y;
+            fontSize=s;adjustment=a;this.color=color;editId=null;
+            preferredWidth=0;baseScale=0;
+        }
+        TextRun(String id,String t,RectF b,float x,float y,float s,float width,float scale,int color){
+            ordinal=-1;text=t;bounds=b;baselineX=x;baselineY=y;fontSize=s;adjustment=0;
+            editId=id;preferredWidth=width;baseScale=scale;this.color=color;
         }
     }
     private static final class Snapshot {
@@ -190,10 +198,19 @@ final class PdfEditor implements Closeable {
                 if(PageMath.rotation(p.getRotation())!=0)warning="请先将页面旋转至正常方向，再识别原文";
                 else {
                     try {
-                        RunStripper stripper=new RunStripper(c.getWidth(),c.getHeight());
-                        stripper.setStartPage(i+1);stripper.setEndPage(i+1);
-                        stripper.getText(doc);
-                        runs=groupLines(stripper.runs,c.getWidth(),c.getHeight());
+                        TextBlocks blocks=readTextBlocks(p);
+                        runs=new ArrayList<>();
+                        try{
+                            RunStripper stripper=new RunStripper(c.getWidth(),c.getHeight());
+                            stripper.setStartPage(i+1);stripper.setEndPage(i+1);
+                            stripper.getText(doc);
+                            // Managed blocks remain whole, including CJK outlines.
+                            List<TextRun> raw=new ArrayList<>();
+                            for(TextRun run:stripper.runs)
+                                if(!blocks.ordinals.contains(run.ordinal))raw.add(run);
+                            runs.addAll(groupLines(raw,c.getWidth(),c.getHeight()));
+                        }catch(Exception e){warning="部分原文识别失败，仍可编辑已保存的文本框";}
+                        runs.addAll(blocks.runs);
                         if(runs.isEmpty())warning="没有可安全编辑的普通文本；扫描件、复杂字形及嵌套对象暂不支持";
                     } catch(Exception e){warning="原文识别失败，仍可使用其他编辑工具";}
                 }
@@ -214,6 +231,7 @@ final class PdfEditor implements Closeable {
             for(Iterator<TextRun> it=sorted.iterator();it.hasNext();){
                 TextRun r=it.next();
                 if(Math.abs(r.baselineY-first.baselineY)*h<=Math.max(1.5f,first.fontSize*.25f)
+                    &&r.color==first.color
                     &&Math.abs(r.fontSize-first.fontSize)<=Math.max(.15f,first.fontSize*.06f)){
                     line.add(r);it.remove();
                 }
@@ -227,7 +245,7 @@ final class PdfEditor implements Closeable {
                 RectF b=new RectF(current.bounds);b.union(r.bounds);
                 String separator=gap>current.fontSize*.22f?" ":"";
                 TextRun merged=new TextRun(current.ordinal,current.text+separator+r.text,b,
-                    current.baselineX,current.baselineY,current.fontSize,current.adjustment);
+                    current.baselineX,current.baselineY,current.fontSize,current.adjustment,current.color);
                 merged.shifts.putAll(current.shifts);merged.shifts.putAll(r.shifts);current=merged;
             }
             out.add(current);
@@ -249,6 +267,9 @@ final class PdfEditor implements Closeable {
         copy.setMediaBox(source.getMediaBox());
         copy.setCropBox(source.getCropBox());
         copy.setRotation(source.getRotation());
+        COSBase textData=source.getCOSObject().getDictionaryObject(PF_TEXT_BLOCKS);
+        if(textData instanceof COSDictionary)
+            copy.getCOSObject().setItem(PF_TEXT_BLOCKS,new COSDictionary((COSDictionary)textData));
         List<com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation> annotations=new ArrayList<>();
         for(com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation a:source.getAnnotations()){
             COSDictionary cloned=new COSDictionary(a.getCOSObject());
@@ -497,32 +518,98 @@ final class PdfEditor implements Closeable {
             cs.fillEvenOdd();
         }
     }
-    /** Replace the selected top-level Tj/TJ with a numeric-only TJ, preserving
-     *  its text-matrix advance. Never mask the original with a white rectangle. */
-    int replace(int i,TextRun run,String replacement,int color)throws IOException{
-        PDPage p=page(i);Visual v=new Visual(p);
-        if(replacement.equals(run.text))return i;
-        final float size=run.fontSize;
-        final float x=v.x(run.baselineX),y=v.y(run.baselineY);
-        float horizontal=1f;
-        if(!replacement.isEmpty()){
-            if(replacement.indexOf('\n')>=0||replacement.indexOf('\r')>=0)
-                throw new IOException("原文按整行编辑，请不要手动插入换行");
-            // Preserve the original baseline and vertical font size. Calibrate the
-            // replacement's width against the selected line, not a guessed font.
-            float originalWidth=v.x(run.bounds.right)-x;
-            float available=Math.min(originalWidth,v.w-x);
-            if(x<-.5f||y<-.5f||y>v.h+.5f||!Float.isFinite(size)||size<=0)
-                throw new IOException("原文位置或字号无法识别，请重新选择文字");
-            try{
-                horizontal=OriginalTextFit.horizontalScale(originalWidth,lineWidth(run.text,size),
-                    lineWidth(replacement,size),available);
-            }catch(IllegalArgumentException e){throw new IOException(e.getMessage(),e);}
+    // Editable replacement blocks are ordinary PDF page content, not stamps.
+    // A private page dictionary stores text and geometry; BMC/EMC delimit the
+    // matching drawing operators. No dependence on OCR or glyph extraction.
+    private static final COSName PF_TEXT_BLOCKS=COSName.getPDFName("PaperFlowTextBlocks");
+    private static final COSName PF_TEXT_VALUE=COSName.getPDFName("Text");
+    private static final COSName PF_TEXT_GEOM=COSName.getPDFName("Geometry");
+    private static final COSName PF_TEXT_COLOR=COSName.getPDFName("Color");
+    private static final String TEXT_PREFIX="PaperFlowText_";
+    private static final class BlockRange {
+        final int start,end;
+        BlockRange(int start,int end){this.start=start;this.end=end;}
+    }
+    private static final class TextBlocks {
+        final Map<String,BlockRange> ranges=new HashMap<>();
+        final Set<Integer> ordinals=new HashSet<>();
+        final List<TextRun> runs=new ArrayList<>();
+    }
+    private static COSDictionary textMetadata(PDPage p){
+        COSBase raw=p.getCOSObject().getDictionaryObject(PF_TEXT_BLOCKS);
+        return raw instanceof COSDictionary?(COSDictionary)raw:new COSDictionary();
+    }
+    private static List<Object> pageTokens(PDPage p)throws IOException{
+        PDFStreamParser parser=new PDFStreamParser(p);parser.parse();return parser.getTokens();
+    }
+    private static TextBlocks readTextBlocks(PDPage p)throws IOException{
+        if(textMetadata(p).size()==0)return new TextBlocks();
+        return scanTextBlocks(p,pageTokens(p));
+    }
+    private static TextBlocks scanTextBlocks(PDPage p,List<Object> tokens)throws IOException{
+        TextBlocks result=new TextBlocks();COSDictionary metadata=textMetadata(p);
+        if(metadata.size()==0)return result;
+        PDRectangle crop=p.getCropBox();float w=crop.getWidth(),h=crop.getHeight();
+        int depth=0,blockDepth=0,start=0,operandStart=0,ordinal=0;
+        String active=null;Set<Integer> inside=new HashSet<>();
+        for(int k=0;k<tokens.size();k++){
+            Object token=tokens.get(k);if(!(token instanceof Operator))continue;
+            String op=((Operator)token).getName();
+            if("BMC".equals(op)||"BDC".equals(op)){
+                depth++;
+                if(active==null&&"BMC".equals(op)&&k==operandStart+1&&
+                   tokens.get(operandStart) instanceof COSName){
+                    COSName tag=(COSName)tokens.get(operandStart);
+                    if(tag.getName().startsWith(TEXT_PREFIX)&&
+                       metadata.getDictionaryObject(tag) instanceof COSDictionary){
+                        active=tag.getName();blockDepth=depth;start=operandStart;inside.clear();
+                    }
+                }
+            }else if("EMC".equals(op)){
+                if(active!=null&&depth==blockDepth){
+                    if(result.ranges.put(active,new BlockRange(start,k+1))!=null)
+                        throw new IOException("文本框标识重复，请重新打开原 PDF");
+                    result.ordinals.addAll(inside);
+                    COSDictionary d=(COSDictionary)metadata.getDictionaryObject(COSName.getPDFName(active));
+                    String value=d.getString(PF_TEXT_VALUE);
+                    float[] g=numbers(d.getDictionaryObject(PF_TEXT_GEOM),8);
+                    // Geometry uses absolute PDF coordinates, so cropping does
+                    // not displace the actual text or its selection rectangle.
+                    if(value!=null&&!value.trim().isEmpty()&&value.length()<=1000&&g!=null&&
+                       g[2]>0&&g[3]>0&&g[4]>0&&g[5]>0&&g[6]>g[7]){
+                        float x=(g[0]-crop.getLowerLeftX())/w;
+                        float y=1-(g[1]-crop.getLowerLeftY())/h;
+                        RectF b=new RectF(x,1-(g[6]-crop.getLowerLeftY())/h,
+                            x+g[5]/w,1-(g[7]-crop.getLowerLeftY())/h);
+                        if(b.right>0&&b.left<1&&b.bottom>0&&b.top<1&&
+                           x>=0&&x<1&&y>=0&&y<=1)
+                            result.runs.add(new TextRun(active,value,b,x,y,g[2],g[3],g[4],
+                                d.getInt(PF_TEXT_COLOR,0xff26354d)));
+                    }
+                    active=null;inside.clear();
+                }
+                depth=Math.max(0,depth-1);
+            }
+            if("Tj".equals(op)||"TJ".equals(op)){
+                if(active!=null)inside.add(ordinal);
+                ordinal++;
+            }
+            operandStart=k+1;
         }
-        PDFStreamParser parser=new PDFStreamParser(p);parser.parse();
-        List<Object> result=new ArrayList<>(), operands=new ArrayList<>();
+        return result;
+    }
+    private void writePageTokens(PDPage p,List<Object> tokens)throws IOException{
+        PDStream stream=new PDStream(doc);
+        try(OutputStream out=stream.createOutputStream(COSName.FLATE_DECODE)){
+            new ContentStreamWriter(out).writeTokens(tokens);
+        }
+        p.setContents(stream);
+    }
+    /** Remove only selected top-level text operators, preserving their advance. */
+    private static List<Object> removeOriginal(List<Object> tokens,TextRun run)throws IOException{
+        List<Object> result=new ArrayList<>(),operands=new ArrayList<>();
         int ordinal=0,found=0;
-        for(Object token:parser.getTokens()){
+        for(Object token:tokens){
             if(token instanceof Operator){
                 Operator op=(Operator)token;String name=op.getName();
                 if(("Tj".equals(name)||"TJ".equals(name))&&run.shifts.containsKey(ordinal++)){
@@ -533,23 +620,111 @@ final class PdfEditor implements Closeable {
             }else operands.add(token);
         }
         result.addAll(operands);
-        if(found!=run.shifts.size())throw new IOException("原文已改变，请重新选择");
-        PDStream stream=new PDStream(doc);
-        try(OutputStream out=stream.createOutputStream(COSName.FLATE_DECODE)){
-            new ContentStreamWriter(out).writeTokens(result);
+        if(run.shifts.isEmpty()||found!=run.shifts.size())
+            throw new IOException("原文已改变，请重新选择");
+        return result;
+    }
+    /** Build a self-contained block using the actual page's font resources.
+     * Replacing a managed block in place avoids accumulating graphics-state
+     * wrappers and keeps the drawing order stable across repeated edits. */
+    private List<Object> drawTextBlock(PDPage p,String id,String[] lines,float size,
+            float x,float y,TextBlockLayout.Plan plan,int color)throws IOException{
+        PDResources resources=p.getResources();
+        if(resources==null){resources=new PDResources();p.setResources(resources);}
+        PDPage scratch=new PDPage();scratch.setResources(resources);
+        try(PDPageContentStream cs=new PDPageContentStream(doc,scratch,
+                PDPageContentStream.AppendMode.OVERWRITE,true,false)){
+            cs.saveGraphicsState();ink(cs,color,false);
+            cs.transform(new Matrix(plan.scale,0,0,1,x,y));
+            for(int k=0;k<lines.length;k++)
+                if(!lines[k].trim().isEmpty())drawLine(cs,lines[k],0,-k*plan.advance,size);
+            cs.restoreGraphicsState();
         }
-        p.setContents(stream);
-        if(!replacement.isEmpty()){
-            try(PDPageContentStream cs=append(p)){
-                cs.saveGraphicsState();cs.transform(v.matrix);ink(cs,color,false);
-                // Do not run the new-text margin heuristic on an existing line.
-                // The measured line width is already bounded above; the PDF crop
-                // box clips any glyph overhang at the page edge.
-                cs.transform(new Matrix(horizontal,0,0,1,x,y));
-                drawLine(cs,replacement,0,0,size);
-                cs.restoreGraphicsState();
+        List<Object> result=new ArrayList<>();
+        result.add(COSName.getPDFName(id));result.add(Operator.getOperator("BMC"));
+        result.addAll(pageTokens(scratch));result.add(Operator.getOperator("EMC"));
+        return result;
+    }
+    int replace(int i,TextRun run,String replacement,int color)throws IOException{
+        replacement=TextBlockLayout.normalize(replacement);
+        if(replacement.equals(run.text))return i;
+        return updateTextBlock(i,run,replacement,run.baselineX,run.baselineY,color,false);
+    }
+    int moveText(int i,TextRun run,float dx,float dy)throws IOException{
+        dx=TextBlockLayout.move(run.bounds.left,run.bounds.right,dx);
+        dy=TextBlockLayout.move(run.bounds.top,run.bounds.bottom,dy);
+        if(Math.abs(dx)<.00001f&&Math.abs(dy)<.00001f)return i;
+        return updateTextBlock(i,run,run.text,run.baselineX+dx,run.baselineY+dy,run.color,true);
+    }
+    private int updateTextBlock(int i,TextRun run,String value,float u,float baselineV,
+                                int color,boolean moving)throws IOException{
+        PDPage p=page(i);Visual v=new Visual(p);PDRectangle crop=p.getCropBox();
+        if(PageMath.rotation(p.getRotation())!=0)throw new IOException("请先将页面旋转至正常方向");
+        if(value.length()>1000)throw new IOException("每次最多 1000 个字符");
+        boolean deleting=value.isEmpty();
+        float size=run.fontSize,x=v.x(u),baseline=baselineV*v.h;
+        float preferred=run.preferredWidth,base=run.baseScale;
+        String[] lines=value.split("\n",-1);
+        TextBlockLayout.Plan plan=null;
+        if(!deleting){
+            if(run.editId==null){
+                preferred=(run.bounds.right-run.baselineX)*v.w;
+                float measured=lineWidth(run.text,size);
+                if(!Float.isFinite(measured)||measured<=0)
+                    throw new IOException("无法识别原文宽度，请重新选择");
+                base=preferred/measured;
+            }
+            float[] widths=new float[lines.length];float max=0;
+            for(int k=0;k<lines.length;k++){
+                widths[k]=lines[k].trim().isEmpty()?0:lineWidth(lines[k],size);
+                max=Math.max(max,widths[k]);
+            }
+            float fitBase=base,fitWidth=preferred;
+            if(moving&&run.editId!=null&&max>0){
+                // Movement must not re-expand a previously compressed block.
+                fitWidth=run.bounds.width()*v.w;fitBase=fitWidth/max;
+            }
+            try{
+                plan=TextBlockLayout.plan(widths,size,fitBase,fitWidth,x,baseline,v.w,v.h);
+            }catch(IllegalArgumentException e){throw new IOException(e.getMessage(),e);}
+        }
+        List<Object> tokens=pageTokens(p);
+        TextBlocks blocks=scanTextBlocks(p,tokens);
+        COSDictionary metadata=new COSDictionary(textMetadata(p));
+        String id=run.editId!=null?run.editId:TEXT_PREFIX+UUID.randomUUID().toString().replace("-","");
+        COSName key=COSName.getPDFName(id);
+        BlockRange range=run.editId==null?null:blocks.ranges.get(id);
+        if(run.editId!=null&&range==null)throw new IOException("文本框已改变，请重新选择");
+        if(run.editId==null)for(int ordinal:run.shifts.keySet())
+            if(blocks.ordinals.contains(ordinal))throw new IOException("原文已改变，请重新选择");
+        List<Object> drawn=Collections.emptyList();
+        if(!deleting){
+            float absX=crop.getLowerLeftX()+x,absY=crop.getLowerLeftY()+v.h-baseline;
+            drawn=drawTextBlock(p,id,lines,size,absX,absY,plan,color);
+            COSDictionary d=new COSDictionary();d.setString(PF_TEXT_VALUE,value);
+            d.setInt(PF_TEXT_COLOR,color);
+            COSArray g=new COSArray();
+            for(float n:new float[]{absX,absY,size,preferred,base,plan.width,
+                    crop.getLowerLeftY()+v.h-plan.top,crop.getLowerLeftY()+v.h-plan.bottom})
+                g.add(new COSFloat(n));
+            d.setItem(PF_TEXT_GEOM,g);metadata.setItem(key,d);
+        }else metadata.removeItem(key);
+        List<Object> result=new ArrayList<>();
+        if(range!=null){
+            result.addAll(tokens.subList(0,range.start));result.addAll(drawn);
+            result.addAll(tokens.subList(range.end,tokens.size()));
+        }else{
+            List<Object> original=removeOriginal(tokens,run);
+            if(deleting)result.addAll(original);
+            else{
+                // Isolate pre-existing page graphics state before appending.
+                result.add(Operator.getOperator("q"));result.addAll(original);
+                result.add(Operator.getOperator("Q"));result.addAll(drawn);
             }
         }
+        writePageTokens(p,result);
+        if(metadata.size()==0)p.getCOSObject().removeItem(PF_TEXT_BLOCKS);
+        else p.getCOSObject().setItem(PF_TEXT_BLOCKS,metadata);
         return i;
     }
     private static final class RunStripper extends PDFTextStripper{
@@ -568,7 +743,7 @@ final class PdfEditor implements Closeable {
             int index=target?ordinal++:-1;
             Matrix m=target?getTextMatrix():null;
             float x=0,y=0,a=0,b=0,denom=0;
-            boolean eligible=false;
+            boolean eligible=false;int color=0xff26354d;
             if(m!=null){
                 PDTextState state=getGraphicsState().getTextState();
                 PDFont f=state.getFont();
@@ -577,6 +752,11 @@ final class PdfEditor implements Closeable {
                 eligible=f!=null&&!(f instanceof PDType3Font)&&!f.isVertical()&&Math.abs(denom)>0.0001f
                     &&a*a+b*b>0.00001f&&!state.getRenderingMode().isClip()
                     &&(state.getRenderingMode().isFill()||state.getRenderingMode().isStroke());
+                if(eligible)try{
+                    color=0xff000000|(state.getRenderingMode().isFill()?
+                        getGraphicsState().getNonStrokingColor().toRGB():
+                        getGraphicsState().getStrokingColor().toRGB());
+                }catch(IOException|RuntimeException ignored){}
             }
             if(eligible)capture=new ArrayList<>();
             depth++;
@@ -590,12 +770,12 @@ final class PdfEditor implements Closeable {
                         float advance=((after.getTranslateX()-x)*a+
                             (after.getTranslateY()-y)*b)/(a*a+b*b);
                         float shift=-1000f*advance/denom;
-                        addRun(index,positions,shift);
+                        addRun(index,positions,shift,color);
                     }
                 }
             }
         }
-        void addRun(int index,List<TextPosition> ps,float shift){
+        void addRun(int index,List<TextPosition> ps,float shift,int color){
             if(!Float.isFinite(shift))return;
             StringBuilder text=new StringBuilder();RectF bounds=null;
             TextPosition first=ps.get(0);
@@ -618,7 +798,7 @@ final class PdfEditor implements Closeable {
             float size=OriginalTextFit.effectiveSize(tm.getScaleY(),tm.getShearX(),first.getFontSizeInPt());
             if(!Float.isFinite(size)||size<=0)return;
             runs.add(new TextRun(index,text.toString(),bounds,first.getX()/w,
-                first.getY()/h,size,shift));
+                first.getY()/h,size,shift,color));
         }
     }
     @Override public void close()throws IOException{

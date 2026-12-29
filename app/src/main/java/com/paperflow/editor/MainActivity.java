@@ -44,6 +44,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     private PdfCanvas.Tool tool=PdfCanvas.Tool.BROWSE;
     private int page=0,count=0,color=0xff26354d;
     private float stroke=2f,textSize=16f;
+    private Integer originalTextColor;
     private boolean busy=false,dirty=false,editable=false,hasUndo=false,hasRedo=false,destroyed=false;
     private String documentName="未打开文档";
     private Bitmap pendingImage;
@@ -377,7 +378,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             case RECT:return "拖动绘制矩形 · 双指缩放";
             case LINE:return "拖动绘制直线";
             case INK:return "在页面手写 · 每笔可撤销";
-            case ORIGINAL:return recognitionWarning!=null?recognitionWarning:"点击蓝色整行文字，连续编辑或替换";
+            case ORIGINAL:return recognitionWarning!=null?recognitionWarning:"点击蓝框编辑 · 按住拖动文字 · 双指缩放";
             case CROP:return "拖出需要保留的区域";
             default:return editable?"点击图片编辑 · 左右滑动翻页 · 双指缩放":"左右滑动翻页 · 双指缩放 · 点击页码跳转";
         }
@@ -634,19 +635,16 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             public void onStartTrackingTouch(SeekBar b){} public void onStopTrackingTouch(SeekBar b){}
         });box.addView(width,lp(-1,-2));width.setVisibility(textMode?View.GONE:View.VISIBLE);
         new AlertDialog.Builder(this).setTitle("编辑样式").setView(box).setNegativeButton("取消",null)
-            .setPositiveButton("应用",(d,w)->{color=selected[0];stroke=width.getProgress()+1;canvas.setInk(color,stroke);}).show();
+            .setPositiveButton("应用",(d,w)->{
+                color=selected[0];if(tool==PdfCanvas.Tool.ORIGINAL)originalTextColor=color;
+                stroke=width.getProgress()+1;canvas.setInk(color,stroke);
+            }).show();
     }
     @Override public void tap(float u,float v){
         if(busy||!canvas.hasPage()||!editable)return;
         if(tool==PdfCanvas.Tool.TEXT)textDialog(u,v,null);
         else if(tool==PdfCanvas.Tool.ORIGINAL){
-            PdfEditor.TextRun chosen=null;float area=Float.MAX_VALUE;
-            for(PdfEditor.TextRun r:canvas.runs()){
-                RectF b=new RectF(r.bounds);b.inset(-.009f,-.009f);
-                if(b.contains(u,v)&&r.bounds.width()*r.bounds.height()<area){
-                    chosen=r;area=r.bounds.width()*r.bounds.height();
-                }
-            }
+            PdfEditor.TextRun chosen=canvas.textAt(u,v);
             if(chosen==null)Toast.makeText(this,"请点击蓝色原文框",Toast.LENGTH_SHORT).show();
             else textDialog(chosen.baselineX,chosen.baselineY,chosen);
         }else if(tool==PdfCanvas.Tool.IMAGE&&pendingImage!=null){
@@ -657,6 +655,11 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             List<float[]> pts=Arrays.asList(new float[]{u,v},new float[]{Math.min(1,u+.001f),v});
             mutate("正在添加手写…",()->editor.shape(p,"ink",pts,c,width));
         }
+    }
+    @Override public void textMoved(PdfEditor.TextRun run,float dx,float dy){
+        if(busy||!editable||tool!=PdfCanvas.Tool.ORIGINAL||!canvas.hasPage())return;
+        final int p=page;
+        mutate("正在移动原文…",()->editor.moveText(p,run,dx,dy));
     }
     private void textDialog(float u,float v,PdfEditor.TextRun original){
         if(original!=null){originalTextDialog(original);return;}
@@ -686,34 +689,48 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     }
     private void originalTextDialog(PdfEditor.TextRun original){
         LinearLayout box=dialogBox();
-        TextView note=text("自动沿用原文字号，适配原行宽度，无需设置字号。",13,MUTED,false);
+        TextView note=text("自动沿用原文字号，可重复编辑、手动换行。",13,MUTED,false);
         note.setPadding(0,0,0,dp(8));box.addView(note,lp(-1,-2));
         EditText input=new EditText(this);
+        input.setSingleLine(false);
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION);
         input.setHorizontallyScrolling(false);input.setGravity(Gravity.TOP|Gravity.START);
         input.setTextSize(16);input.setMinLines(3);input.setMaxLines(8);
         input.setText(original.text);input.setSelection(input.length());
         box.addView(input,lp(-1,-2));
-        TextView hint=text("输入框自动折行，PDF 中仍按原行替换。",12,MUTED,false);
+        TextView newline=action("↵ 插入换行",PALE,BLUE,0,()->{
+            if(!input.isEnabled())return;
+            int a=Math.max(0,input.getSelectionStart()),b=Math.max(0,input.getSelectionEnd());
+            input.getText().replace(Math.min(a,b),Math.max(a,b),"\n");
+            input.setSelection(Math.min(a,b)+1);input.requestFocus();
+        });
+        LinearLayout.LayoutParams newlineParams=lp(-1,dp(42));newlineParams.topMargin=dp(6);
+        box.addView(newline,newlineParams);
+        TextView hint=text("回车会在 PDF 中换行；其他文字不会自动下移，可拖动蓝框调整位置。",12,MUTED,false);
         hint.setPadding(0,dp(6),0,0);box.addView(hint,lp(-1,-2));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改原文").setView(box)
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);
+        scroll.addView(box,new ScrollView.LayoutParams(-1,-2));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改原文").setView(scroll)
             .setNeutralButton("删除原文",null).setNegativeButton("取消",null)
             .setPositiveButton("替换",null).create();
         dialog.setOnShowListener(d->{
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(w->
                 submitOriginal(dialog,input,original,""));
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
-                String value=input.getText().toString();
+                String value=TextBlockLayout.normalize(input.getText().toString());
                 if(value.equals(original.text)){dialog.dismiss();return;}
                 if(value.trim().isEmpty()){input.setError("请输入文字，或使用删除原文");return;}
                 if(value.length()>1000){input.setError("每次最多 1000 个字符");return;}
-                if(value.indexOf('\n')>=0||value.indexOf('\r')>=0){
-                    input.setError("请删除手动换行，输入框会自动折行");return;
+                if(value.split("\\n",-1).length>TextBlockLayout.MAX_LINES){
+                    input.setError("每次最多 80 行文字");return;
                 }
                 submitOriginal(dialog,input,original,value);
             });
         });
         dialog.show();
+        if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
     private void lockOriginalDialog(AlertDialog dialog,EditText input,boolean locked){
         input.setEnabled(!locked);dialog.setCancelable(!locked);
@@ -724,7 +741,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     }
     private void submitOriginal(AlertDialog dialog,EditText input,PdfEditor.TextRun original,String value){
         if(busy||count==0||!editable)return;
-        final int p=page,c=color;
+        final int p=page,c=originalTextColor==null?original.color:originalTextColor;
         input.setError(null);lockOriginalDialog(dialog,input,true);
         renderGate.invalidate();
         // Keep the dialog and typed text until the worker confirms the edit.
