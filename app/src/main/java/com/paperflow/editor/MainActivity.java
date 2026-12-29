@@ -124,11 +124,11 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     private void divider(LinearLayout l){View v=new View(this);v.setBackgroundColor(LINE);l.addView(v,lp(-1,dp(1)));}
     private void buildUi(){
         root=column();root.setBackgroundColor(BG);
+        startupStage="创建界面组件";
+        // Attach the root first: Window.getDecorView() is not ready before setContentView().
+        setContentView(root);
         startupStage="配置系统状态栏";
         SystemBarCompat.configure(this,root,()->root.post(this::adaptLayout));
-        startupStage="创建界面组件";
-        setContentView(root);
-        root.requestApplyInsets();
 
         header=column();header.setBackgroundColor(PAPER);
         header.setPadding(dp(16),dp(12),dp(16),dp(12));
@@ -227,7 +227,10 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         root.addView(workspace,new LinearLayout.LayoutParams(-1,0,1));
         reflowTools(4);
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->adaptLayout());
-        root.post(this::adaptLayout);
+        root.post(()->{
+            root.requestApplyInsets();
+            adaptLayout();
+        });
         canvas.setInk(color,stroke);
     }
     private void addTool(PdfCanvas.Tool t,String symbol,String name){

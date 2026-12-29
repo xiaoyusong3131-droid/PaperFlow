@@ -18,4 +18,15 @@ if grep -q 'windowLightNavigationBar' app/src/main/res/values/styles.xml; then
   echo "API 27-only theme attribute must not be used for minSdk 26"
   exit 1
 fi
+if grep -q 'window.getInsetsController' app/src/main/java/com/paperflow/editor/SystemBarCompat.java; then
+  echo "Avoid Window.getInsetsController during Activity startup"
+  exit 1
+fi
+content_line=$(grep -n 'setContentView(root)' app/src/main/java/com/paperflow/editor/MainActivity.java | cut -d: -f1)
+configure_line=$(grep -n 'SystemBarCompat.configure(this,root' app/src/main/java/com/paperflow/editor/MainActivity.java | cut -d: -f1)
+if [[ -z "$content_line" || -z "$configure_line" || "$content_line" -ge "$configure_line" ]]; then
+  echo "setContentView(root) must precede SystemBarCompat.configure()"
+  exit 1
+fi
 echo "API 26-29 startup compatibility checks: passed"
+echo "DecorView startup ordering checks: passed"

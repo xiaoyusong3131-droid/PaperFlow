@@ -7,7 +7,7 @@ import android.os.Build;
 import android.view.View;
 import android.view.Window;
 
-/** Keeps Android 11+ framework references out of the startup path on API 26-29. */
+/** Configures system bars only after the Activity content has created its DecorView. */
 final class SystemBarCompat {
     private SystemBarCompat() {}
 
@@ -15,14 +15,17 @@ final class SystemBarCompat {
         Window window = activity.getWindow();
         window.setStatusBarColor(0xfff5f7fb);
         window.setNavigationBarColor(Color.WHITE);
+        // setContentView(root) must run before this method. Getting the decor here also
+        // guarantees that the Window owns a DecorView before any API 30 inset work begins.
+        View decor = window.getDecorView();
         if (Build.VERSION.SDK_INT >= 30) {
-            Api30.configure(window, root, onInsets);
+            Api30.configure(window, decor, root, onInsets);
         } else {
             int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
             if (Build.VERSION.SDK_INT >= 26) {
                 flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             }
-            window.getDecorView().setSystemUiVisibility(flags);
+            decor.setSystemUiVisibility(flags);
         }
     }
 
@@ -30,7 +33,7 @@ final class SystemBarCompat {
     private static final class Api30 {
         private Api30() {}
 
-        static void configure(Window window, View root, Runnable onInsets) {
+        static void configure(Window window, View decor, View root, Runnable onInsets) {
             window.setDecorFitsSystemWindows(false);
             root.setOnApplyWindowInsetsListener((view, insets) -> {
                 android.graphics.Insets systemInsets = insets.getInsets(
@@ -41,16 +44,12 @@ final class SystemBarCompat {
                 view.post(onInsets);
                 return insets;
             });
-            android.view.WindowInsetsController controller = window.getInsetsController();
-            if (controller != null) {
-                int appearance = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(appearance, appearance);
-            } else {
-                window.getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                        | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-            }
+            // Use the long-supported appearance flags instead of Window.getInsetsController().
+            // On some vendor ROMs that Window API dereferences a missing internal DecorView
+            // during early Activity startup and throws before the first frame is displayed.
+            decor.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         }
     }
 }

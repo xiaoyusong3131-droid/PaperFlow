@@ -1,8 +1,17 @@
-# PaperFlow 1.2 · PDF 编辑器（Android 原生工程）
+# PaperFlow 1.3 · PDF 编辑器（Android 原生工程）
 
 PaperFlow 是一个 Java 原生 Android PDF 编辑器工程，界面为简体中文。
 使用 Android 系统文件选择器和 PDFBox-Android；PDF 在本地处理，不需要网络权限。
 **此交付为源码工程，不是已经编译、签名或真机验证的 APK。**
+
+## 1.3 本次修复
+
+- 修复启动闪退：先执行 `setContentView(root)` 创建 DecorView，再配置状态栏与 WindowInsets。
+- 移除启动阶段对 `Window.getInsetsController()` 的调用，改用兼容的系统栏外观标志，规避部分厂商 ROM 内部 DecorView 为空时的空指针。
+- 将首次 `requestApplyInsets()` 延后到根布局构建完成并进入消息队列后执行。
+- 版本号更新为 1.3（versionCode 4）；保留启动首页仪器测试作为回归检查。
+
+该修复针对用户提供的 `PhoneWindow.getInsetsController()` 空指针堆栈。当前环境仍未连接用户手机，也未执行 Android 模拟器/真机测试或 GitHub 云端构建。
 
 ## 1.2 本次修复
 
@@ -57,7 +66,7 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
    （Windows 使用 `gradlew.bat`）。
 
 6. 调试 APK 的预期路径：
-   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.2（versionCode 3）。
+   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.3（versionCode 4）。
    可通过 Android Studio Run 安装到连接的手机/模拟器，或手动安装调试 APK。
 
 也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build Android APK**。
@@ -132,7 +141,7 @@ gradle testDebugUnitTest connectedDebugAndroidTest
 - `PageMath.java`：页面索引和旋转坐标换算
 - `RenderGate.java`：异步渲染的最新请求判定
 - `LayoutMode.java`：可用屏幕空间与工具栏布局策略
-- `SystemBarCompat.java`：Android 8–15 系统栏与 Insets 兼容处理
+- `SystemBarCompat.java`：Android 系统栏与 Insets 兼容处理，避免 DecorView 初始化前访问 WindowInsetsController
 - `tools/`：无需 Android SDK 的独立语法与回归检查
 - `app/src/test`：纯 Java 单元测试
 - `app/src/androidTest`：Android 设备测试
