@@ -1,4 +1,4 @@
-name: Build PaperFlow APK v1.10 (CMYK fix + diagnostics)
+name: Build PaperFlow APK v1.11 (CMYK compatibility fix)
 
 on:
   workflow_dispatch:
@@ -127,7 +127,7 @@ jobs:
         if: ${{ success() && steps.color_test.outcome == 'success' }}
         uses: actions/upload-artifact@v6
         with:
-          name: PaperFlow-APK-v1.10
+          name: PaperFlow-APK-v1.11
           path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
@@ -136,7 +136,7 @@ jobs:
         if: ${{ failure() && steps.build.outcome == 'success' && steps.color_test.outcome != 'success' }}
         uses: actions/upload-artifact@v6
         with:
-          name: PaperFlow-APK-v1.10-UNVERIFIED
+          name: PaperFlow-APK-v1.11-UNVERIFIED
           path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
@@ -171,11 +171,11 @@ jobs:
               "",
           ]
           if build == "success" and color_test == "success":
-              lines += ["Color verification passed. See `PaperFlow-APK-v1.10`.", ""]
+              lines += ["Color verification passed. See `PaperFlow-APK-v1.11`.", ""]
           elif build == "success":
               lines += [
                   "The APK compiled, but color verification did NOT pass.",
-                  "If available, `PaperFlow-APK-v1.10-UNVERIFIED` is for manual testing only.",
+                  "If available, `PaperFlow-APK-v1.11-UNVERIFIED` is for manual testing only.",
                   "Do not treat this artifact as a verified color fix.", "",
               ]
           else:
@@ -221,7 +221,7 @@ jobs:
               lines.extend(content[i][:500] for i in sorted(chosen))
               lines += ["```", ""]
 
-          lines += ["Full available Gradle logs, test reports and emulator logcat are in `PaperFlow-diagnostics-v1.10`.", ""]
+          lines += ["Full available Gradle logs, test reports and emulator logcat are in `PaperFlow-diagnostics-v1.11`.", ""]
           summary = "\n".join(lines)
           (diag / "summary.md").write_text(summary, encoding="utf-8")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
@@ -233,7 +233,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: PaperFlow-diagnostics-v1.10
+          name: PaperFlow-diagnostics-v1.11
           path: |
             ${{ github.workspace }}/paperflow-ci-diagnostics/
             ${{ steps.project.outputs.dir }}/app/build/reports/androidTests/
