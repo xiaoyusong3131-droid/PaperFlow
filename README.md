@@ -1,8 +1,14 @@
-# PaperFlow 1.12 · PDF 编辑器（Android 原生工程）
+# PaperFlow 1.13 · PDF 编辑器（Android 原生工程）
 
 PaperFlow 是一个 Java 原生 Android PDF 编辑器工程，界面为简体中文。
 使用 Android 系统文件选择器和 PDFBox-Android；PDF 在本地处理，不需要网络权限。
 **此交付为源码工程，不是已经编译、签名或真机验证的 APK。**
+
+## 1.13 字体测试环境修复
+
+- 移除对模拟器 Roboto-Regular.ttf 和 Roboto-Bold.ttf 的硬编码依赖。
+- 使用工程原创的合成 TrueType 测试数据（仅测试 APK 使用），保留全部原字体导入断言。
+- 不改变生产编辑逻辑或颜色测试门槛。尚未运行 Android 编译及设备测试。
 
 ## 1.12 子集字体缺字时导入同款完整字体
 
@@ -185,10 +191,10 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
    （Windows 使用 `gradlew.bat`）。
 
 6. 调试 APK 的预期路径：
-   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.12（versionCode 13）。
+   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.13（versionCode 14）。
    可通过 Android Studio Run 安装到连接的手机/模拟器，或手动安装调试 APK。
 
-也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.12 (full-font import + CMYK tests)**。
+也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.13 (full-font import + CMYK tests)**。
 工程内附 `.github/workflows/main.yml`，配置了 JDK、SDK、Gradle、单元测试和 APK 构建。
 该工作流需要提交到用户自己的 GitHub 仓库后运行；当前未能访问用户仓库，也未执行远程构建。
 

@@ -12,12 +12,57 @@ import com.tom_roush.pdfbox.text.PDFTextStripper;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import java.io.*;
-import java.nio.file.Files;
+import android.util.Base64;
 import static org.junit.Assert.*;
 
-/** Uses the emulator's complete Roboto TTF to exercise subset-font recovery. */
+/** Uses original deterministic synthetic TrueType fixtures, independent of Android system fonts. */
 @RunWith(AndroidJUnit4.class)
 public class OriginalFontImportDeviceTest {
+    private static final String FIXTURE_REGULAR =
+        "AAEAAAAKAIAAAwAgT1MvMkWCR6sAAAEoAAAAYGNtYXACuAY+AAABpAAAAIRnbHlmrPNHMAAAAkQAAAHAaGVhZC/R1UIAAACsAAAA" +
+        "NmhoZWEFKgG6AAAA5AAAACRobXR4A7sCIgAAAYgAAAAcbG9jYQKoAysAAAIoAAAAHG1heHAAEAAKAAABCAAAACBuYW1lRc/SrgAA" +
+        "BAQAAAGwcG9zdGlWMw0AAAW0AAAAlAABAAAAAQAA5hOkM18PPPUAAwPoAAAAAOdZyNgAAAAA51nI2AA8AAABzAKyAAAAAwACAAAA" +
+        "AAAAAAEAAAMg/zgAAAImADwAWgHMAAEAAAAAAAAAAAAAAAAAAAABAAEAAAANAAgAAgAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwIm" +
+        "AZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACDAAAAAAAAAAAAAAAAPz8/PwBAACADqQMg/zgAAAMgAMgA" +
+        "AAAAAAAAAAAAAAAAAAAgAAACJgA8AAAAQgBFAEgASwBOAFEAVABXAFoAXQBgAAAAAgAAAAMAAAAUAAMAAQAAABQABABwAAAAGAAQ" +
+        "AAMACAAgAEYAUABhAGUAbABwAHIAdwDpA6n//wAAACAARgBQAGEAZQBsAG8AcgB3AOkDqf///+H/vP+z/6P/oP+a/5j/l/+T/yL8" +
+        "YwABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEwATACYAOQBMAF8AcgCFAJgAqgC8AM4A4AACADwAAAHMArIAAwAHAAAzMxEj" +
+        "EyE1ITxaWngBGP7oArL+SFoAAAIAQgAAAcwCsgADAAcAADMzESMTITUhQlpaeAES/u4Csv5IWgAAAgBFAAABzAKyAAMABwAAMzMR" +
+        "IxMhNSFFWlp4AQ/+8QKy/khaAAACAEgAAAHMArIAAwAHAAAzMxEjEyE1IUhaWngBDP70ArL+SFoAAAIASwAAAcwCsgADAAcAADMz" +
+        "ESMTITUhS1paeAEJ/vcCsv5IWgAAAgBOAAABzAKyAAMABwAAMzMRIxMhNSFOWlp4AQb++gKy/khaAAACAFEAAAHMArIAAwAHAAAz" +
+        "MxEjEyE1IVFaWngBA/79ArL+SFoAAAIAVAAAAcwCsgADAAcAADMzESMTITUhVFpaeAEA/wACsv5IWgAAAgBXAAABzAKyAAMABwAA" +
+        "MzMRIxMzNSNXWlp4/f0Csv5IWgAAAgBaAAABzAKyAAMABwAAMzMRIxMzNSNaWlp4+voCsv5IWgAAAgBdAAABzAKyAAMABwAAMzMR" +
+        "IxMzNSNdWlp49/cCsv5IWgAAAgBgAAABzAKyAAMABwAAMzMRIxMzNSNgWlp49PQCsv5IWgAAAAAMAJYAAQAAAAAAAQAWAAAAAQAA" +
+        "AAAAAgAHABYAAQAAAAAAAwAYAB0AAQAAAAAABAAeADUAAQAAAAAABQALAFMAAQAAAAAABgAYAB0AAwABBAkAAQAsAF4AAwABBAkA" +
+        "AgAOAIoAAwABBAkAAwAwAJgAAwABBAkABAA8AMgAAwABBAkABQAWAQQAAwABBAkABgAwAJhQYXBlckZsb3cgVGVzdCBGaXh0dXJl" +
+        "UmVndWxhclBhcGVyRmxvd0ZpeHR1cmUtUmVndWxhclBhcGVyRmxvdyBUZXN0IEZpeHR1cmUgUmVndWxhclZlcnNpb24gMS4wAFAA" +
+        "YQBwAGUAcgBGAGwAbwB3ACAAVABlAHMAdAAgAEYAaQB4AHQAdQByAGUAUgBlAGcAdQBsAGEAcgBQAGEAcABlAHIARgBsAG8AdwBG" +
+        "AGkAeAB0AHUAcgBlAC0AUgBlAGcAdQBsAGEAcgBQAGEAcABlAHIARgBsAG8AdwAgAFQAZQBzAHQAIABGAGkAeAB0AHUAcgBlACAA" +
+        "UgBlAGcAdQBsAGEAcgBWAGUAcgBzAGkAbwBuACAAMQAuADAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAANAAAAAwEC" +
+        "AQMBBAEFAQYBBwEIAQkBCgELAQwHdW5pMDA0Ngd1bmkwMDUwB3VuaTAwNjEHdW5pMDA2NQd1bmkwMDZDB3VuaTAwNkYHdW5pMDA3" +
+        "MAd1bmkwMDcyB3VuaTAwNzcHdW5pMDBFOQd1bmkwM0E5";
+    private static final String FIXTURE_BOLD =
+        "AAEAAAAKAIAAAwAgT1MvMkauR4sAAAEoAAAAYGNtYXACuAY+AAABpAAAAIRnbHlmEWxF8wAAAkQAAAGwaGVhZC/S1UIAAACsAAAA" +
+        "NmhoZWEFKgG6AAAA5AAAACRobXR4A7sCIgAAAYgAAAAcbG9jYQKIAwYAAAIoAAAAHG1heHAAEAAKAAABCAAAACBuYW1ljiRBDAAA" +
+        "A/QAAAGVcG9zdGlWMw0AAAWMAAAAlAABAAAAAQAAil7K3l8PPPUAAwPoAAAAAOdZyNgAAAAA51nI2AA8AAABzAKyAAEAAwACAAAA" +
+        "AAAAAAEAAAMg/zgAAAImADwAWgHMAAEAAAAAAAAAAAAAAAAAAAABAAEAAAANAAgAAgAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwIm" +
+        "ArwABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACDAAAAAAAAAAAAAAAAPz8/PwAgACADqQMg/zgAAAMgAMgA" +
+        "AAAAAAAAAAAAAAAAAAAgAAACJgA8AAAAQgBFAEgASwBOAFEAVABXAFoAXQBgAAAAAgAAAAMAAAAUAAMAAQAAABQABABwAAAAGAAQ" +
+        "AAMACAAgAEYAUABhAGUAbABwAHIAdwDpA6n//wAAACAARgBQAGEAZQBsAG8AcgB3AOkDqf///+H/vP+z/6P/oP+a/5j/l/+T/yL8" +
+        "YwABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEgASACQANgBIAFoAbAB+AJAAogC0AMYA2AACADwAAAHMArIAAwAHAAAzMxEj" +
+        "EzM1IzygoL7S0gKy/khaAAACAEIAAAHMArIAAwAHAAAzMxEjEzM1I0KgoL7MzAKy/khaAAACAEUAAAHMArIAAwAHAAAzMxEjEzM1" +
+        "I0WgoL7JyQKy/khaAAACAEgAAAHMArIAAwAHAAAzMxEjEzM1I0igoL7GxgKy/khaAAACAEsAAAHMArIAAwAHAAAzMxEjEzM1I0ug" +
+        "oL7DwwKy/khaAAACAE4AAAHMArIAAwAHAAAzMxEjEzM1I06goL7AwAKy/khaAAACAFEAAAHMArIAAwAHAAAzMxEjEzM1I1GgoL69" +
+        "vQKy/khaAAACAFQAAAHMArIAAwAHAAAzMxEjEzM1I1SgoL66ugKy/khaAAACAFcAAAHMArIAAwAHAAAzMxEjEzM1I1egoL63twKy" +
+        "/khaAAACAFoAAAHMArIAAwAHAAAzMxEjEzM1I1qgoL60tAKy/khaAAACAF0AAAHMArIAAwAHAAAzMxEjEzM1I12goL6xsQKy/kha" +
+        "AAACAGAAAAHMArIAAwAHAAAzMxEjEzM1I2CgoL6urgKy/khaAAAAAAwAlgABAAAAAAABABYAAAABAAAAAAACAAQAFgABAAAAAAAD" +
+        "ABUAGgABAAAAAAAEABsALwABAAAAAAAFAAsASgABAAAAAAAGABUAGgADAAEECQABACwAVQADAAEECQACAAgAgQADAAEECQADACoA" +
+        "iQADAAEECQAEADYAswADAAEECQAFABYA6QADAAEECQAGACoAiVBhcGVyRmxvdyBUZXN0IEZpeHR1cmVCb2xkUGFwZXJGbG93Rml4" +
+        "dHVyZS1Cb2xkUGFwZXJGbG93IFRlc3QgRml4dHVyZSBCb2xkVmVyc2lvbiAxLjAAUABhAHAAZQByAEYAbABvAHcAIABUAGUAcwB0" +
+        "ACAARgBpAHgAdAB1AHIAZQBCAG8AbABkAFAAYQBwAGUAcgBGAGwAbwB3AEYAaQB4AHQAdQByAGUALQBCAG8AbABkAFAAYQBwAGUA" +
+        "cgBGAGwAbwB3ACAAVABlAHMAdAAgAEYAaQB4AHQAdQByAGUAIABCAG8AbABkAFYAZQByAHMAaQBvAG4AIAAxAC4AMAAAAAACAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0AAAADAQIBAwEEAQUBBgEHAQgBCQEKAQsBDAd1bmkwMDQ2B3VuaTAwNTAHdW5p" +
+        "MDA2MQd1bmkwMDY1B3VuaTAwNkMHdW5pMDA2Rgd1bmkwMDcwB3VuaTAwNzIHdW5pMDA3Nwd1bmkwMEU5B3VuaTAzQTk=";
     private Context context(){
         Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
         PDFBoxResourceLoader.init(c);return c;
@@ -43,12 +88,8 @@ public class OriginalFontImportDeviceTest {
     }
     @Test public void importMatchingFullFontAndKeepAddingGlyphsAfterReopen()throws Exception{
         context();
-        File regular=new File("/system/fonts/Roboto-Regular.ttf");
-        File bold=new File("/system/fonts/Roboto-Bold.ttf");
-        assertTrue("Android emulator must provide Roboto-Regular.ttf",regular.isFile());
-        assertTrue("Android emulator must provide Roboto-Bold.ttf",bold.isFile());
-        byte[] full=Files.readAllBytes(regular.toPath());
-        byte[] wrong=Files.readAllBytes(bold.toPath());
+        byte[] full=Base64.decode(FIXTURE_REGULAR, Base64.DEFAULT);
+        byte[] wrong=Base64.decode(FIXTURE_BOLD, Base64.DEFAULT);
         try(PdfEditor editor=new PdfEditor(context())){
             editor.open(new ByteArrayInputStream(subsetPdf(full)));
             PdfEditor.TextRun original=find(editor,"PaperFlow");
@@ -68,7 +109,7 @@ public class OriginalFontImportDeviceTest {
             // Same family name but wrong weight must be rejected before committing.
             try{
                 editor.change(0,()->editor.replaceWithFullFont(0,original,"PaperFlowΩ",wrong));
-                fail("Roboto Bold must not be accepted for a Roboto Regular subset");
+                fail("Bold fixture must not be accepted for a Regular subset");
             }catch(IOException expected){
                 assertTrue(expected.getMessage().contains("字体不匹配"));
             }
