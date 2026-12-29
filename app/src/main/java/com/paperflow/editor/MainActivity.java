@@ -383,6 +383,9 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         }
     }
     private <T> void task(String message,Callable<T> job,Done<T> done){
+        task(message,job,done,this::showError);
+    }
+    private <T> void task(String message,Callable<T> job,Done<T> done,Done<Throwable> failed){
         if(busy)return;
         final int previousPage=page;
         busy=true;spinner.setVisibility(View.VISIBLE);setStatus(message);refresh();
@@ -403,7 +406,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
                     refresh();
                     setStatus(count==0?"请选择 PDF 文件":toolHelp());
                     if(count>0&&(!canvas.hasPage()||tool==PdfCanvas.Tool.IMAGE_EDIT))requestRender(false);
-                    showError(e);
+                    failed.accept(e);
                 });
             }
         });
@@ -656,39 +659,89 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         }
     }
     private void textDialog(float u,float v,PdfEditor.TextRun original){
+        if(original!=null){originalTextDialog(original);return;}
         LinearLayout box=dialogBox();
-        if(original!=null){
-            TextView note=text("已合并相邻文字片段。可连续输入、选择、复制和粘贴；长文字请手动换行，避免覆盖其他内容。",12,MUTED,false);
-            note.setPadding(0,0,0,dp(8));box.addView(note,lp(-1,-2));
-        }
         EditText input=new EditText(this);input.setHint("输入文字");
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setMinLines(4);input.setMaxLines(8);
-        if(original!=null){input.setText(original.text);input.setSelection(input.length());}
         box.addView(input,lp(-1,-2));
         box.addView(text("字号（pt）",13,MUTED,false),lp(-1,dp(30)));
         EditText size=new EditText(this);size.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        size.setSingleLine(true);size.setText(String.valueOf(original==null?textSize:original.fontSize));
+        size.setSingleLine(true);size.setText(String.valueOf(textSize));
         box.addView(size,lp(-1,-2));
-        AlertDialog.Builder builder=new AlertDialog.Builder(this)
-            .setTitle(original==null?"添加文字":"修改原文").setView(box)
-            .setNegativeButton("取消",null).setPositiveButton(original==null?"添加":"替换",null);
-        if(original!=null)builder.setNeutralButton("删除原文",(d,w)->{
-            final int p=page;mutate("正在删除原文…",()->editor.replace(p,original,"",original.fontSize,color));
-        });
-        AlertDialog dialog=builder.create();
+        AlertDialog dialog=new AlertDialog.Builder(this)
+            .setTitle("添加文字").setView(box).setNegativeButton("取消",null)
+            .setPositiveButton("添加",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
-            float s;
-            try{s=Float.parseFloat(size.getText().toString());}
+            float font;
+            try{font=Float.parseFloat(size.getText().toString());}
             catch(NumberFormatException e){size.setError("请输入字号");return;}
-            if(!Float.isFinite(s)||s<4||s>144){size.setError("字号范围 4–144");return;}
+            if(!Float.isFinite(font)||font<4||font>144){size.setError("字号范围 4–144");return;}
             String value=input.getText().toString();
-            if(value.trim().isEmpty()){input.setError("请输入文字，或使用删除原文");return;}
+            if(value.trim().isEmpty()){input.setError("请输入文字");return;}
             if(value.length()>1000){input.setError("每次最多 1000 个字符");return;}
-            final int p=page,c=color;final float font=s;textSize=s;dialog.dismiss();
-            mutate(original==null?"正在添加文字…":"正在替换原文…",()->original==null?
-                editor.text(p,u,v,value,font,c):editor.replace(p,original,value,font,c));
+            final int p=page,c=color;textSize=font;dialog.dismiss();
+            mutate("正在添加文字…",()->editor.text(p,u,v,value,font,c));
         }));dialog.show();
+    }
+    private void originalTextDialog(PdfEditor.TextRun original){
+        LinearLayout box=dialogBox();
+        TextView note=text("自动沿用原文字号，适配原行宽度，无需设置字号。",13,MUTED,false);
+        note.setPadding(0,0,0,dp(8));box.addView(note,lp(-1,-2));
+        EditText input=new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setHorizontallyScrolling(false);input.setGravity(Gravity.TOP|Gravity.START);
+        input.setTextSize(16);input.setMinLines(3);input.setMaxLines(8);
+        input.setText(original.text);input.setSelection(input.length());
+        box.addView(input,lp(-1,-2));
+        TextView hint=text("输入框自动折行，PDF 中仍按原行替换。",12,MUTED,false);
+        hint.setPadding(0,dp(6),0,0);box.addView(hint,lp(-1,-2));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改原文").setView(box)
+            .setNeutralButton("删除原文",null).setNegativeButton("取消",null)
+            .setPositiveButton("替换",null).create();
+        dialog.setOnShowListener(d->{
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(w->
+                submitOriginal(dialog,input,original,""));
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+                String value=input.getText().toString();
+                if(value.equals(original.text)){dialog.dismiss();return;}
+                if(value.trim().isEmpty()){input.setError("请输入文字，或使用删除原文");return;}
+                if(value.length()>1000){input.setError("每次最多 1000 个字符");return;}
+                if(value.indexOf('\n')>=0||value.indexOf('\r')>=0){
+                    input.setError("请删除手动换行，输入框会自动折行");return;
+                }
+                submitOriginal(dialog,input,original,value);
+            });
+        });
+        dialog.show();
+    }
+    private void lockOriginalDialog(AlertDialog dialog,EditText input,boolean locked){
+        input.setEnabled(!locked);dialog.setCancelable(!locked);
+        dialog.setCanceledOnTouchOutside(!locked);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!locked);
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(!locked);
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(!locked);
+    }
+    private void submitOriginal(AlertDialog dialog,EditText input,PdfEditor.TextRun original,String value){
+        if(busy||count==0||!editable)return;
+        final int p=page,c=color;
+        input.setError(null);lockOriginalDialog(dialog,input,true);
+        renderGate.invalidate();
+        // Keep the dialog and typed text until the worker confirms the edit.
+        // On a width error the user can shorten the text without typing it again.
+        task(value.isEmpty()?"正在删除原文…":"正在替换原文…",
+            ()->new State(editor,editor.change(p,()->editor.replace(p,original,value,c))),
+            state->{
+                dialog.dismiss();applyState(state);dirty=true;refresh();requestRender(state.page!=p);
+            },error->{
+                if(!dialog.isShowing()||count==0||!editable){
+                    dialog.dismiss();showError(error);return;
+                }
+                lockOriginalDialog(dialog,input,false);
+                if(error instanceof IOException&&error.getMessage()!=null)
+                    input.setError(error.getMessage());
+                else showError(error);
+            });
     }
     @Override public void gesture(PdfCanvas.Tool t,List<float[]> pts){
         if(busy||!editable||!canvas.hasPage()||pts.size()<2)return;

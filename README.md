@@ -1,8 +1,19 @@
-# PaperFlow 1.5 · PDF 编辑器（Android 原生工程）
+# PaperFlow 1.6 · PDF 编辑器（Android 原生工程）
 
 PaperFlow 是一个 Java 原生 Android PDF 编辑器工程，界面为简体中文。
 使用 Android 系统文件选择器和 PDFBox-Android；PDF 在本地处理，不需要网络权限。
 **此交付为源码工程，不是已经编译、签名或真机验证的 APK。**
+
+## 1.6 原文字号自动继承
+
+- 原文编辑窗口不再提供字号输入框；新增文字仍可手动设置字号，两种操作互不影响。
+- 从 PDF 文字渲染矩阵读取实际垂直字号，保留小数及缩放后的字号，不再将原文字号限制在 4–144 pt。
+- 替换保持原基线和垂直字号，依据原文字实际宽度校准替换字体的字宽；不再套用新增文字的边距判定。
+- 内容略长时自动适配原行宽度，仅调整水平方向，避免覆盖相邻文字；额外压缩超过原字宽的 35% 时提示缩短。
+- 输入框可自动折行，PDF 中仍按原行替换，不支持插入硬换行或全文自动重排。
+- 替换失败时保留输入窗口和内容；未修改直接确认时不产生编辑记录。
+- 保留 V1.5 图片拖动、四角缩放、旋转、分页及启动兼容修复。
+- 仍使用原有 Helvetica/系统字形替换方案，不保证字体、颜色、字距完全复刻；中文矢量轮廓仍不可再次作为原文识别。
 
 ## 1.5 可视化图片编辑
 
@@ -78,10 +89,10 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
    （Windows 使用 `gradlew.bat`）。
 
 6. 调试 APK 的预期路径：
-   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.5（versionCode 6）。
+   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.6（versionCode 7）。
    可通过 Android Studio Run 安装到连接的手机/模拟器，或手动安装调试 APK。
 
-也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.5**。
+也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.6**。
 工程内附 `.github/workflows/main.yml`，配置了 JDK、SDK、Gradle、单元测试和 APK 构建。
 该工作流需要提交到用户自己的 GitHub 仓库后运行；当前未能访问用户仓库，也未执行远程构建。
 
@@ -104,7 +115,7 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
 - 支持有可提取 Unicode 映射的普通横排文本，且页面旋转为 0°。
 - 不支持扫描件 OCR、嵌套 Form XObject、Type 3 字体、竖排、复杂排版、
   文本裁剪模式和某些编码异常的字体。
-- 替换采用新字体/颜色/字号，不保证复刻原字体、字距或自动段落重排。
+- V1.6 替换继承原文实际垂直字号和基线，并适配原行宽度；仍采用替换字体和当前颜色，不保证复刻原字体、字距或自动段落重排。
 - Helvetica 可编码的新增文字为 PDF 文本对象；其他 Unicode（包括常见中文）
   使用 Android 系统字形的矢量轮廓，不是可搜索、可再次识别的 PDF 文本。
 - 裁剪只调整 CropBox；原文删除不是经过审计的安全涂黑/脱敏功能。
@@ -120,10 +131,10 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
 当前交付环境没有 Android SDK、Gradle 或 Android 模拟器，因此没有完成 Android
 依赖解析、完整类型检查、APK 编译、安装或真机 UI 测试。
 
-本次实际完成：16 个 Java 文件的 JDK 语法解析、3 个 XML 文件解析，以及
-21,603 次原有独立 Java 断言和 72,010 次新增图片手势几何断言（旋转、四角等比缩放、固定对角、移动边界和角度归一化）。
+本次实际完成：19 个 Java 文件的 JDK 语法解析、3 个 XML 文件解析，以及
+21,603 次原有独立 Java 断言、72,010 次图片手势几何断言和 12,012 次新增原文字号及宽度适配断言。
 这些断言不涉及 Android UI、PDFBox 依赖或 APK 编译。
-设备端回滚、页序、图片像素和手势测试尚未执行。
+设备端回滚、页序、图片像素、手势、实际 PDF 小数字号和边距替换测试尚未执行。
 
 工程中附带 `PageMathTest`、`RenderGateTest`、`LayoutModeTest`、`PdfEditorDeviceTest` 和 `MainActivityStartupTest`（启动首页冒烟测试）。
 连接 Android 设备或启动模拟器后运行：
@@ -146,12 +157,14 @@ gradle testDebugUnitTest connectedDebugAndroidTest
 7. 对扫描 PDF 检查原文工具的提示；确认不会声称已完成 OCR。
 8. 插入图片，拖动图片、四角和旋转手柄；检查实时预览、撤销重做、双指页面缩放、翻页和导出重开。
 9. 将图片放在页面边缘或旋转页面后再选中，检查手柄和导出位置；有重叠注释时以退出编辑后的正常渲染为准。
+10. 选中接近右边距的原文，替换几个字符，检查字号、基线及行宽；尝试超长内容，确认错误后输入仍保留。
 
 ## 6. 目录
 
 - `MainActivity.java`：中文工作台、系统文件选择器、分页和编辑交互
 - `PdfCanvas.java`：页面画布、缩放、平移、翻页与编辑手势
 - `PdfEditor.java`：PDFBox 编辑、导出、文本片段处理与历史
+- `OriginalTextFit.java`：原文实际字号与字宽校准
 - `ImageTransform.java`：图片移动、旋转命中与固定对角等比缩放几何
 - `PageMath.java`：页面索引和旋转坐标换算
 - `RenderGate.java`：异步渲染的最新请求判定

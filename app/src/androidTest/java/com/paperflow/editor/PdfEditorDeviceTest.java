@@ -88,7 +88,7 @@ public class PdfEditorDeviceTest {
             PdfEditor.Rendered r=editor.render(0,true);
             PdfEditor.TextRun selected=r.runs.stream().filter(x->x.text.equals("Page 1")).findFirst().orElseThrow(AssertionError::new);
             r.bitmap.recycle();
-            editor.change(0,()->editor.replace(0,selected,"Updated",18,0xff26354d));
+            editor.change(0,()->editor.replace(0,selected,"Updated",0xff26354d));
             editor.change(0,()->editor.shape(0,"line",Arrays.asList(new float[]{.1f,.4f},new float[]{.8f,.4f}),0xff2863e8,2));
             File exported=editor.exportTemp();
             try(PDDocument reopened=PDDocument.load(exported)){
@@ -161,6 +161,50 @@ public class PdfEditorDeviceTest {
                 assertTrue(reopened.images(0).isEmpty());
                 reopened.undo(0);assertEquals(1,reopened.images(0).size());
             }finally{exported.delete();}
+        }
+    }
+
+    @Test public void originalTextKeepsFractionalSizeAndFitsNearMargin()throws Exception{
+        context();byte[] bytes;
+        try(PDDocument doc=new PDDocument();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            PDPage p=new PDPage(new PDRectangle(300,200));doc.addPage(p);
+            float width=PDType1Font.HELVETICA.getStringWidth("Near margin")*12.5f*.75f/1000f;
+            try(PDPageContentStream cs=new PDPageContentStream(doc,p)){
+                cs.beginText();cs.setFont(PDType1Font.HELVETICA,12.5f);
+                cs.setTextMatrix(new com.tom_roush.pdfbox.util.Matrix(.75f,0,0,.6f,300-width-.5f,150));
+                cs.showText("Near margin");cs.endText();
+            }
+            doc.save(out);bytes=out.toByteArray();
+        }
+        try(PdfEditor editor=new PdfEditor(context())){
+            editor.open(new ByteArrayInputStream(bytes));
+            PdfEditor.Rendered r=editor.render(0,true);
+            PdfEditor.TextRun original;
+            try{original=r.runs.stream().filter(x->x.text.equals("Near margin"))
+                    .findFirst().orElseThrow(AssertionError::new);}
+            finally{r.recycle();}
+            assertEquals(7.5f,original.fontSize,.02f);
+            try{
+                editor.change(0,()->editor.replace(0,original,
+                    "A very long replacement that cannot possibly fit in the selected original line",0xff000000));
+                fail("Expected width rejection");
+            }catch(IOException expected){assertTrue(expected.getMessage().contains("长太多"));}
+            assertFalse(editor.canUndo());
+            editor.change(0,()->editor.replace(0,original,"Near border",0xff000000));
+            r=editor.render(0,true);
+            try{
+                PdfEditor.TextRun edited=r.runs.stream().filter(x->x.text.equals("Near border"))
+                    .findFirst().orElseThrow(AssertionError::new);
+                assertEquals(original.fontSize,edited.fontSize,.02f);
+                assertEquals(original.baselineX,edited.baselineX,.002f);
+                assertEquals(original.baselineY,edited.baselineY,.002f);
+                assertTrue(edited.bounds.right<=original.bounds.right+.002f);
+                assertTrue(r.runs.stream().noneMatch(x->x.text.equals("Near margin")));
+            }finally{r.recycle();}
+            editor.undo(0);
+            r=editor.render(0,true);
+            try{assertTrue(r.runs.stream().anyMatch(x->x.text.equals("Near margin")));}
+            finally{r.recycle();}
         }
     }
 }

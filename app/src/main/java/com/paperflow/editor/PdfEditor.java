@@ -214,7 +214,7 @@ final class PdfEditor implements Closeable {
             for(Iterator<TextRun> it=sorted.iterator();it.hasNext();){
                 TextRun r=it.next();
                 if(Math.abs(r.baselineY-first.baselineY)*h<=Math.max(1.5f,first.fontSize*.25f)
-                    &&Math.abs(r.fontSize-first.fontSize)<=Math.max(1,first.fontSize*.25f)){
+                    &&Math.abs(r.fontSize-first.fontSize)<=Math.max(.15f,first.fontSize*.06f)){
                     line.add(r);it.remove();
                 }
             }
@@ -499,8 +499,26 @@ final class PdfEditor implements Closeable {
     }
     /** Replace the selected top-level Tj/TJ with a numeric-only TJ, preserving
      *  its text-matrix advance. Never mask the original with a white rectangle. */
-    int replace(int i,TextRun run,String replacement,float size,int color)throws IOException{
-        PDPage p=page(i);
+    int replace(int i,TextRun run,String replacement,int color)throws IOException{
+        PDPage p=page(i);Visual v=new Visual(p);
+        if(replacement.equals(run.text))return i;
+        final float size=run.fontSize;
+        final float x=v.x(run.baselineX),y=v.y(run.baselineY);
+        float horizontal=1f;
+        if(!replacement.isEmpty()){
+            if(replacement.indexOf('\n')>=0||replacement.indexOf('\r')>=0)
+                throw new IOException("原文按整行编辑，请不要手动插入换行");
+            // Preserve the original baseline and vertical font size. Calibrate the
+            // replacement's width against the selected line, not a guessed font.
+            float originalWidth=v.x(run.bounds.right)-x;
+            float available=Math.min(originalWidth,v.w-x);
+            if(x<-.5f||y<-.5f||y>v.h+.5f||!Float.isFinite(size)||size<=0)
+                throw new IOException("原文位置或字号无法识别，请重新选择文字");
+            try{
+                horizontal=OriginalTextFit.horizontalScale(originalWidth,lineWidth(run.text,size),
+                    lineWidth(replacement,size),available);
+            }catch(IllegalArgumentException e){throw new IOException(e.getMessage(),e);}
+        }
         PDFStreamParser parser=new PDFStreamParser(p);parser.parse();
         List<Object> result=new ArrayList<>(), operands=new ArrayList<>();
         int ordinal=0,found=0;
@@ -521,7 +539,17 @@ final class PdfEditor implements Closeable {
             new ContentStreamWriter(out).writeTokens(result);
         }
         p.setContents(stream);
-        if(!replacement.isEmpty())text(i,run.baselineX,run.baselineY,replacement,size,color);
+        if(!replacement.isEmpty()){
+            try(PDPageContentStream cs=append(p)){
+                cs.saveGraphicsState();cs.transform(v.matrix);ink(cs,color,false);
+                // Do not run the new-text margin heuristic on an existing line.
+                // The measured line width is already bounded above; the PDF crop
+                // box clips any glyph overhang at the page edge.
+                cs.transform(new Matrix(horizontal,0,0,1,x,y));
+                drawLine(cs,replacement,0,0,size);
+                cs.restoreGraphicsState();
+            }
+        }
         return i;
     }
     private static final class RunStripper extends PDFTextStripper{
@@ -583,8 +611,14 @@ final class PdfEditor implements Closeable {
             if(text.toString().trim().isEmpty()||bounds==null||bounds.width()<=0||
                 bounds.height()<=0||bounds.left<-.02||bounds.top<-.02||
                 bounds.right>1.02||bounds.bottom>1.02)return;
+            // TextPosition's rendering matrix includes the text and page transforms.
+            // Its vertical scale retains fractional sizes and is independent of
+            // horizontal character stretching, unlike the rounded point-size field.
+            Matrix tm=first.getTextMatrix();
+            float size=OriginalTextFit.effectiveSize(tm.getScaleY(),tm.getShearX(),first.getFontSizeInPt());
+            if(!Float.isFinite(size)||size<=0)return;
             runs.add(new TextRun(index,text.toString(),bounds,first.getX()/w,
-                first.getY()/h,Math.max(4,Math.min(144,first.getFontSizeInPt())),shift));
+                first.getY()/h,size,shift));
         }
     }
     @Override public void close()throws IOException{
