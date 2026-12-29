@@ -36,8 +36,17 @@ final class PdfEditor implements Closeable {
         final Bitmap bitmap;
         final List<TextRun> runs;
         final String textWarning;
-        Rendered(Bitmap b, List<TextRun> r, String warning) {
-            bitmap=b; runs=r; textWarning=warning;
+        final List<ImageItem> images;
+        final ImageItem selectedImage;
+        final Bitmap imageBitmap;
+        Rendered(Bitmap b,List<TextRun> r,String warning,List<ImageItem> images,
+                 ImageItem selectedImage,Bitmap imageBitmap){
+            bitmap=b;runs=r;textWarning=warning;this.images=images;
+            this.selectedImage=selectedImage;this.imageBitmap=imageBitmap;
+        }
+        void recycle(){
+            bitmap.recycle();
+            if(imageBitmap!=null)imageBitmap.recycle();
         }
     }
     static final class TextRun {
@@ -137,6 +146,9 @@ final class PdfEditor implements Closeable {
         catch(IOException|RuntimeException|OutOfMemoryError e){f.delete();throw e;}
     }
     Rendered render(int i,boolean extract) throws IOException {
+        return render(i,extract,false,null);
+    }
+    Rendered render(int i,boolean extract,boolean collectImages,String selectedId) throws IOException {
         PDPage p=page(i);
         PDRectangle c=p.getCropBox();
         float width=c.getWidth(),height=c.getHeight();
@@ -144,22 +156,54 @@ final class PdfEditor implements Closeable {
         if(!Float.isFinite(width)||!Float.isFinite(height)||width<=0||height<=0)
             throw new IOException("页面尺寸无效");
         float scale=Math.min(3f,2200f/largest);
-        Bitmap bitmap=new PDFRenderer(doc).renderImage(i,scale,ImageType.RGB);
-        List<TextRun> runs=Collections.emptyList();
-        String warning=null;
-        if(extract){
-            if(PageMath.rotation(p.getRotation())!=0)warning="请先将页面旋转至正常方向，再识别原文";
-            else {
-                try {
-                    RunStripper stripper=new RunStripper(c.getWidth(),c.getHeight());
-                    stripper.setStartPage(i+1);stripper.setEndPage(i+1);
-                    stripper.getText(doc);
-                    runs=groupLines(stripper.runs,c.getWidth(),c.getHeight());
-                    if(runs.isEmpty())warning="没有可安全编辑的普通文本；扫描件、复杂字形及嵌套对象暂不支持";
-                } catch(Exception e){warning="原文识别失败，仍可使用其他编辑工具";}
+        List<ImageItem> images=collectImages?images(i):Collections.emptyList();
+        ImageItem selected=null;
+        if(selectedId!=null)for(ImageItem item:images)
+            if(selectedId.equals(item.id)){selected=item;break;}
+        Bitmap imageBitmap=null,bitmap=null;
+        try{
+            if(selected!=null){
+                // Render without just the selected stamp. Its actual pixels are drawn
+                // by PdfCanvas, so moving it reveals the original page without ghosts.
+                List<com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation> visible=new ArrayList<>();
+                for(com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation a:p.getAnnotations()){
+                    COSDictionary d=a.getCOSObject();
+                    if(selected.id.equals(d.getString(PF_IMAGE))){
+                        imageBitmap=imageObject(d).getImage();
+                    }else visible.add(a);
+                }
+                if(imageBitmap==null)throw new IOException("无法读取选中的图片");
+                COSDictionary pd=p.getCOSObject();
+                COSBase original=pd.getItem(COSName.ANNOTS);
+                try{
+                    p.setAnnotations(visible);
+                    bitmap=new PDFRenderer(doc).renderImage(i,scale,ImageType.RGB);
+                }finally{
+                    // Restore the exact original COS entry, even if rendering fails.
+                    if(original==null)pd.removeItem(COSName.ANNOTS);
+                    else pd.setItem(COSName.ANNOTS,original);
+                }
+            }else bitmap=new PDFRenderer(doc).renderImage(i,scale,ImageType.RGB);
+            List<TextRun> runs=Collections.emptyList();
+            String warning=null;
+            if(extract){
+                if(PageMath.rotation(p.getRotation())!=0)warning="请先将页面旋转至正常方向，再识别原文";
+                else {
+                    try {
+                        RunStripper stripper=new RunStripper(c.getWidth(),c.getHeight());
+                        stripper.setStartPage(i+1);stripper.setEndPage(i+1);
+                        stripper.getText(doc);
+                        runs=groupLines(stripper.runs,c.getWidth(),c.getHeight());
+                        if(runs.isEmpty())warning="没有可安全编辑的普通文本；扫描件、复杂字形及嵌套对象暂不支持";
+                    } catch(Exception e){warning="原文识别失败，仍可使用其他编辑工具";}
+                }
             }
+            return new Rendered(bitmap,runs,warning,images,selected,imageBitmap);
+        }catch(IOException|RuntimeException|OutOfMemoryError e){
+            if(bitmap!=null)bitmap.recycle();
+            if(imageBitmap!=null)imageBitmap.recycle();
+            throw e;
         }
-        return new Rendered(bitmap,runs,warning);
     }
     static List<TextRun> groupLines(List<TextRun> raw,float w,float h){
         List<TextRun> sorted=new ArrayList<>(raw), out=new ArrayList<>();
@@ -295,38 +339,58 @@ final class PdfEditor implements Closeable {
     private static final COSName PF_ANGLE=COSName.getPDFName("PaperFlowAngle");
     private static final COSName PF_GEOMETRY=COSName.getPDFName("PaperFlowGeometry");
     private static final COSName PF_DATA=COSName.getPDFName("PaperFlowData");
+    private static float[] numbers(COSBase raw,int length){
+        if(!(raw instanceof COSArray)||((COSArray)raw).size()!=length)return null;
+        COSArray array=(COSArray)raw;float[] n=new float[length];
+        for(int k=0;k<length;k++){
+            COSBase v=array.getObject(k);
+            if(!(v instanceof COSNumber))return null;
+            n[k]=((COSNumber)v).floatValue();if(!Float.isFinite(n[k]))return null;
+        }
+        return n;
+    }
+    private static com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject imageObject(COSDictionary d)throws IOException{
+        COSBase raw=d.getDictionaryObject(PF_DATA);
+        if(!(raw instanceof COSStream))throw new IOException("图片数据缺失");
+        return new com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject(new PDStream((COSStream)raw),null);
+    }
     List<ImageItem> images(int i)throws IOException{
         List<ImageItem> list=new ArrayList<>();
-        for(com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation a:page(i).getAnnotations()){
+        PDPage p=page(i);PDRectangle crop=p.getCropBox();Visual v=new Visual(p);
+        int rot=PageMath.rotation(p.getRotation());
+        for(com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation a:p.getAnnotations()){
             COSDictionary d=a.getCOSObject();String id=d.getString(PF_IMAGE);
-            COSBase raw=d.getDictionaryObject(PF_AREA);
-            if(id==null||!(raw instanceof COSArray))continue;
-            COSArray ar=(COSArray)raw;if(ar.size()!=4)continue;
-            RectF bounds=new RectF(((COSNumber)ar.getObject(0)).floatValue(),((COSNumber)ar.getObject(1)).floatValue(),((COSNumber)ar.getObject(2)).floatValue(),((COSNumber)ar.getObject(3)).floatValue());
+            if(id==null||!(d.getDictionaryObject(PF_DATA) instanceof COSStream))continue;
+            float[] ar=numbers(d.getDictionaryObject(PF_AREA),4);
+            if(ar==null)continue;
+            RectF bounds=new RectF(ar[0],ar[1],ar[2],ar[3]);
             float angle=d.getFloat(PF_ANGLE,0);
-            COSBase geometry=d.getDictionaryObject(PF_GEOMETRY);
-            if(geometry instanceof COSArray && ((COSArray)geometry).size()==5){
-                COSArray g=(COSArray)geometry;
-                float[] n=new float[5];for(int k=0;k<5;k++)n[k]=((COSNumber)g.getObject(k)).floatValue();
-                PDPage p=page(i);PDRectangle crop=p.getCropBox();Visual v=new Visual(p);
+            float[] n=numbers(d.getDictionaryObject(PF_GEOMETRY),5);
+            if(n!=null){
                 float x=(n[0]-crop.getLowerLeftX())/crop.getWidth(),y=(n[1]-crop.getLowerLeftY())/crop.getHeight();
-                float u=x,z=1-y;int rot=PageMath.rotation(p.getRotation());
+                float u=x,z=1-y;
                 if(rot==90){u=y;z=x;}else if(rot==180){u=1-x;z=y;}else if(rot==270){u=1-y;z=1-x;}
                 float hw=n[2]/v.w/2,hh=n[3]/v.h/2;
                 bounds=new RectF(u-hw,z-hh,u+hw,z+hh);angle=n[4]+rot;
             }
-            list.add(new ImageItem(id,bounds,angle));
+            if(bounds.width()<=0||bounds.height()<=0||!Float.isFinite(bounds.width())||
+                !Float.isFinite(bounds.height())||!Float.isFinite(angle)||
+                !Float.isFinite(bounds.centerX())||!Float.isFinite(bounds.centerY()))continue;
+            list.add(new ImageItem(id,bounds,ImageTransform.normalize(angle)));
         }
         return list;
     }
     int image(int i,Bitmap bitmap,RectF area)throws IOException{
+        return image(i,bitmap,area,UUID.randomUUID().toString());
+    }
+    int image(int i,Bitmap bitmap,RectF area,String id)throws IOException{
         Visual v=new Visual(page(i));
         float factor=Math.min(area.width()*v.w/bitmap.getWidth(),area.height()*v.h/bitmap.getHeight());
         float w=bitmap.getWidth()*factor/v.w,h=bitmap.getHeight()*factor/v.h;
         RectF fit=new RectF(area.centerX()-w/2,area.centerY()-h/2,area.centerX()+w/2,area.centerY()+h/2);
         com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationRubberStamp a=
             new com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationRubberStamp();
-        a.getCOSObject().setString(PF_IMAGE,UUID.randomUUID().toString());
+        a.getCOSObject().setString(PF_IMAGE,id);
         a.getCOSObject().setItem(PF_DATA,LosslessFactory.createFromImage(doc,bitmap).getCOSObject());
         a.setPrinted(true);
         List<com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation> annotations=page(i).getAnnotations();
@@ -347,6 +411,9 @@ final class PdfEditor implements Closeable {
             RectF area,float angle)throws IOException{
         PDPage p=page(i);Visual v=new Visual(p);
         float w=area.width()*v.w,h=area.height()*v.h;
+        if(!Float.isFinite(w)||!Float.isFinite(h)||w<=0||h<=0||
+            !Float.isFinite(area.centerX())||!Float.isFinite(area.centerY())||!Float.isFinite(angle))
+            throw new IOException("图片尺寸或位置无效");
         float theta=(float)Math.toRadians(-angle+PageMath.rotation(p.getRotation()));
         float co=(float)Math.cos(theta),si=(float)Math.sin(theta);
         float bw=Math.abs(co)*w+Math.abs(si)*h,bh=Math.abs(si)*w+Math.abs(co)*h;
@@ -359,9 +426,7 @@ final class PdfEditor implements Closeable {
         COSArray geometry=new COSArray();
         for(float n:new float[]{center[0],center[1],w,h,angle-PageMath.rotation(p.getRotation())})geometry.add(new COSFloat(n));
         d.setItem(PF_GEOMETRY,geometry);
-        com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject image=
-            new com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject(
-                new PDStream((COSStream)d.getDictionaryObject(PF_DATA)),null);
+        com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject image=imageObject(d);
         com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream ap=
             new com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream(doc);
         ap.setResources(new PDResources());ap.setBBox(new PDRectangle(bw,bh));

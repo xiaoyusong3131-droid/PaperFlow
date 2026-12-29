@@ -32,7 +32,9 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     private HorizontalScrollView toolScroll;
     private TextView mark, toggleTools;
     private boolean toolsExpanded=true;
-    private LinearLayout toolBody;
+    private LinearLayout toolBody,imageActions;
+    private TextView imageEditButton,imageDone,imageDelete;
+    private String selectedImageId;
     private int toolColumns=0,lastLayoutW=-1,lastLayoutH=-1;
     private boolean compact=false,sidePanel=false;
     private HorizontalScrollView chipScroll;
@@ -226,10 +228,20 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         LinearLayout properties=row();
         style=action("颜色 / 线宽",PALE,BLUE,0,this::styleDialog);
         properties.addView(style,new LinearLayout.LayoutParams(0,dp(42),1));
-        gap(properties,6);
-        TextView images=action("编辑已有图片",PALE,BLUE,0,this::chooseExistingImage);
-        properties.addView(images,new LinearLayout.LayoutParams(0,dp(42),1));
+        imageEditButton=action("选中图片 · 拖动编辑",PALE,BLUE,0,this::chooseExistingImage);
+        LinearLayout.LayoutParams imageEntry=new LinearLayout.LayoutParams(0,dp(42),1);
+        imageEntry.leftMargin=dp(4);properties.addView(imageEditButton,imageEntry);
         toolBody.addView(properties,lp(-1,-2));
+        // The compact contextual actions remain available when the tools are folded.
+        imageActions=row();
+        imageActions.setPadding(0,dp(5),0,dp(4));
+        imageDelete=action("删除图片",BG,0xffb83c3c,LINE,this::deleteSelectedImage);
+        imageDone=action("完成",BLUE,Color.WHITE,0,this::finishImageEditing);
+        imageActions.addView(imageDelete,new LinearLayout.LayoutParams(0,dp(42),1));
+        gap(imageActions,8);
+        imageActions.addView(imageDone,new LinearLayout.LayoutParams(0,dp(42),1));
+        footer.addView(imageActions,lp(-1,-2));
+        imageActions.setVisibility(View.GONE);
         footer.addView(toolBody,lp(-1,-2));
         footerScroll=new ScrollView(this);footerScroll.setFillViewport(false);
         footerScroll.addView(footer,new ScrollView.LayoutParams(-1,-2));
@@ -309,6 +321,12 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         enabled(prev,count>0&&page>0&&!busy);enabled(next,count>0&&page<count-1&&!busy);
         enabled(jump,count>0&&!busy);jump.setText(count==0?"0 / 0":(page+1)+" / "+count);
         enabled(style,count>0&&editable&&!busy);
+        enabled(imageEditButton,count>0&&editable&&!busy);
+        boolean imageMode=tool==PdfCanvas.Tool.IMAGE_EDIT;
+        imageActions.setVisibility(imageMode?View.VISIBLE:View.GONE);
+        enabled(imageDone,!busy);
+        enabled(imageDelete,!busy&&selectedImageId!=null&&canvas.hasPage());
+        imageEditButton.setText(imageMode?"图片编辑中":"选中图片 · 拖动编辑");
         toolBody.setVisibility(toolsExpanded?View.VISIBLE:View.GONE);
         toggleTools.setText(toolsExpanded?"收起 ▾":"工具 ▴");
         style.setText(tool==PdfCanvas.Tool.TEXT||tool==PdfCanvas.Tool.ORIGINAL?"文字颜色":"颜色 / 线宽");
@@ -345,19 +363,23 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     }
     private void applyState(State s){
         page=PageMath.index(s.page,s.count);count=s.count;editable=s.edit;hasUndo=s.undo;hasRedo=s.redo;
-        if(!editable){releaseImage();tool=PdfCanvas.Tool.BROWSE;canvas.setTool(tool);}
+        if(!editable){releaseImage();selectedImageId=null;tool=PdfCanvas.Tool.BROWSE;canvas.setTool(tool);}
     }
     private void setStatus(String s){status.setText(s);}
     private String toolHelp(){
         switch(tool){
             case TEXT:return "轻点页面放置文字";
             case IMAGE:return "在页面拖出图片区域，或轻点快速放置";
+            case IMAGE_EDIT:
+                if(selectedImageId!=null)return "拖图片移动 · 四角缩放 · 圆形手柄旋转";
+                return canvas.hasPage()&&!canvas.hasEditableImages()?
+                    "本页没有可编辑图片，展开工具添加图片":"点击页面图片选中 · 双指缩放页面";
             case RECT:return "拖动绘制矩形 · 双指缩放";
             case LINE:return "拖动绘制直线";
             case INK:return "在页面手写 · 每笔可撤销";
             case ORIGINAL:return recognitionWarning!=null?recognitionWarning:"点击蓝色整行文字，连续编辑或替换";
             case CROP:return "拖出需要保留的区域";
-            default:return "左右滑动翻页 · 双指缩放 · 点击页码跳转";
+            default:return editable?"点击图片编辑 · 左右滑动翻页 · 双指缩放":"左右滑动翻页 · 双指缩放 · 点击页码跳转";
         }
     }
     private <T> void task(String message,Callable<T> job,Done<T> done){
@@ -380,7 +402,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
                     if(count==0){documentName="未打开文档";dirty=false;canvas.setPage(null,null);}
                     refresh();
                     setStatus(count==0?"请选择 PDF 文件":toolHelp());
-                    if(count>0&&!canvas.hasPage())requestRender(false);
+                    if(count>0&&(!canvas.hasPage()||tool==PdfCanvas.Tool.IMAGE_EDIT))requestRender(false);
                     showError(e);
                 });
             }
@@ -398,26 +420,34 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         if(count==0||destroyed)return;
         final int index=page,token=renderGate.issue();
         final boolean extract=tool==PdfCanvas.Tool.ORIGINAL;
+        final boolean imageMode=tool==PdfCanvas.Tool.IMAGE_EDIT;
+        final boolean collectImages=editable;
+        final String selection=imageMode?selectedImageId:null;
         recognitionWarning=null;
-        canvas.setPage(null,null,resetView);canvas.setTool(tool);
+        canvas.setPage(null,null,resetView);canvas.setTool(tool);enabled(imageDelete,false);
         spinner.setVisibility(View.VISIBLE);setStatus("正在加载第 "+(index+1)+" 页…");
         worker.execute(()->{
             if(!renderGate.isCurrent(token))return;
             try{
-                PdfEditor.Rendered rendered=editor.render(index,extract);
+                PdfEditor.Rendered rendered=editor.render(index,extract,collectImages,selection);
                 runOnUiThread(()->{
                     if(destroyed||!renderGate.isCurrent(token)){
-                        rendered.bitmap.recycle();return;
+                        rendered.recycle();return;
                     }
-                    canvas.setPage(rendered.bitmap,rendered.runs,false);canvas.setTool(tool);
+                    canvas.setPage(rendered,false);canvas.setTool(tool);
+                    if(imageMode)selectedImageId=rendered.selectedImage==null?null:rendered.selectedImage.id;
                     recognitionWarning=rendered.textWarning;
                     spinner.setVisibility(busy?View.VISIBLE:View.GONE);setStatus(toolHelp());
+                    enabled(imageDelete,!busy&&selectedImageId!=null&&canvas.hasPage());
                 });
             }catch(Exception|OutOfMemoryError e){
                 runOnUiThread(()->{
                     if(destroyed||!renderGate.isCurrent(token))return;
                     spinner.setVisibility(View.GONE);
-                    setStatus("此页渲染失败，可继续翻页");showError(e);
+                    if(imageMode&&selection!=null){
+                        selectedImageId=null;requestRender(false);
+                    }else setStatus("此页渲染失败，可继续翻页");
+                    showError(e);
                 });
             }
         });
@@ -426,7 +456,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         if(busy||count==0)return;
         int n=PageMath.index(requested,count);
         if(n==page&&canvas.hasPage())return;
-        page=n;refresh();requestRender();
+        selectedImageId=null;page=n;refresh();requestRender();
     }
     @Override public void turn(int delta){go(page+delta);}
     private void jumpDialog(){numberDialog("跳转到页面","输入 1–"+count+" 的页码",page+1,n->go(n-1));}
@@ -485,7 +515,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
                     editor.open(in);return new State(editor,0);
                 }
             },s->{
-                releaseImage();applyState(s);documentName=n;dirty=false;
+                releaseImage();selectedImageId=null;applyState(s);documentName=n;dirty=false;
                 tool=PdfCanvas.Tool.BROWSE;refresh();requestRender();
             });
         }else if(request==SAVE){
@@ -501,8 +531,10 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             },ok->{dirty=false;setStatus("已导出 PDF 副本");Toast.makeText(this,"PDF 已保存",Toast.LENGTH_LONG).show();});
         }else if(request==IMAGE){
             task("正在读取图片…",()->decodeImage(uri),bitmap->{
-                releaseImage();pendingImage=bitmap;tool=PdfCanvas.Tool.IMAGE;
-                canvas.setTool(tool);setStatus(toolHelp());
+                boolean wasImageEdit=tool==PdfCanvas.Tool.IMAGE_EDIT;
+                releaseImage();pendingImage=bitmap;selectedImageId=null;
+                tool=PdfCanvas.Tool.IMAGE;canvas.setTool(tool);setStatus(toolHelp());
+                if(wasImageEdit)requestRender(false);
             });
         }
     }
@@ -524,9 +556,10 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");
             i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMAGE);return;
         }
+        boolean wasImageEdit=tool==PdfCanvas.Tool.IMAGE_EDIT;
         if(tool==PdfCanvas.Tool.IMAGE)releaseImage();
-        tool=t;canvas.setTool(t);refresh();setStatus(toolHelp());
-        if(t==PdfCanvas.Tool.ORIGINAL)requestRender(false);
+        selectedImageId=null;tool=t;canvas.setTool(t);refresh();setStatus(toolHelp());
+        if(t==PdfCanvas.Tool.ORIGINAL||wasImageEdit)requestRender(false);
     }
     private void mutate(String message,PdfEditor.Change change){
         if(busy||count==0||!editable)return;
@@ -534,6 +567,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         renderGate.invalidate();
         canvas.setPage(null,null,false);
         task(message,()->new State(editor,editor.change(current,change)),s->{
+            if(s.page!=current)selectedImageId=null;
             applyState(s);dirty=true;refresh();requestRender(s.page!=current);
         });
     }
@@ -542,7 +576,8 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         final int current=page;renderGate.invalidate();canvas.setPage(null,null,false);
         task(forward?"正在重做…":"正在撤销…",()->new State(editor,
             forward?editor.redo(current):editor.undo(current)),s->{
-            applyState(s);dirty=true;refresh();requestRender();
+            if(s.page!=current)selectedImageId=null;
+            applyState(s);dirty=true;refresh();requestRender(s.page!=current);
         });
     }
     private void pageManager(){
@@ -676,58 +711,57 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     }
     private void chooseExistingImage(){
         if(busy||count==0||!editable)return;
-        final int p=page;
-        task("正在查找图片…",()->editor.images(p),items->{
-            if(items.isEmpty()){Toast.makeText(this,"本页没有新版添加的可编辑图片",Toast.LENGTH_SHORT).show();return;}
-            String[] labels=new String[items.size()];
-            for(int k=0;k<labels.length;k++){
-                PdfEditor.ImageItem item=items.get(k);
-                labels[k]="图片 "+(k+1)+" · 位置 "+Math.round(item.area.centerX()*100)+"%, "+Math.round(item.area.centerY()*100)+"%";
-            }
-            new AlertDialog.Builder(this).setTitle("选择本页图片").setItems(labels,(d,k)->imageProperties(items.get(k))).setNegativeButton("取消",null).show();
+        if(tool==PdfCanvas.Tool.IMAGE_EDIT){
+            toolsExpanded=false;refresh();return;
+        }
+        releaseImage();selectedImageId=null;
+        tool=PdfCanvas.Tool.IMAGE_EDIT;toolsExpanded=false;
+        canvas.setTool(tool);refresh();requestRender(false);
+    }
+    private void finishImageEditing(){
+        if(busy||tool!=PdfCanvas.Tool.IMAGE_EDIT)return;
+        selectedImageId=null;tool=PdfCanvas.Tool.BROWSE;
+        canvas.setTool(tool);refresh();requestRender(false);
+    }
+    @Override public void imageSelected(String id){
+        if(busy||!editable||!canvas.hasPage())return;
+        if(tool==PdfCanvas.Tool.BROWSE&&id!=null){
+            tool=PdfCanvas.Tool.IMAGE_EDIT;toolsExpanded=false;canvas.setTool(tool);
+        }else if(tool!=PdfCanvas.Tool.IMAGE_EDIT)return;
+        if(Objects.equals(id,selectedImageId))return;
+        selectedImageId=id;refresh();requestRender(false);
+    }
+    @Override public void imageChanged(String id,RectF area,float angle){
+        if(busy||!editable||tool!=PdfCanvas.Tool.IMAGE_EDIT||!canvas.hasPage()||
+            !Objects.equals(id,selectedImageId))return;
+        final int p=page;final RectF target=new RectF(area);
+        // The background already excludes this stamp. Keep the moved image visible
+        // while the serial worker saves one undoable transaction.
+        canvas.updateSelectedImage(id,target,angle);
+        task("正在保存图片调整…",()->new State(editor,
+            editor.change(p,()->editor.editImage(p,id,target,angle,false))),state->{
+            applyState(state);dirty=true;setStatus(toolHelp());
         });
     }
-    private void imageProperties(PdfEditor.ImageItem item){
-        final int p=page;
-        LinearLayout box=dialogBox();
-        String[] labels={"水平中心位置 (%)","垂直中心位置 (%)","相对当前尺寸 (%)","顺时针旋转角度 (°)"};
-        float[] values={item.area.centerX()*100,item.area.centerY()*100,100,item.angle};
-        EditText[] fields=new EditText[4];
-        for(int k=0;k<4;k++){
-            box.addView(text(labels[k],13,MUTED,true),lp(-1,dp(28)));
-            fields[k]=new EditText(this);fields[k].setSingleLine(true);
-            fields[k].setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL|InputType.TYPE_NUMBER_FLAG_SIGNED);
-            fields[k].setText(String.valueOf(Math.round(values[k]*10)/10f));box.addView(fields[k],lp(-1,-2));
-        }
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("图片属性").setView(box)
-            .setNegativeButton("取消",null).setNeutralButton("删除",(a,b)->mutate("正在删除图片…",()->editor.editImage(p,item.id,item.area,item.angle,true)))
-            .setPositiveButton("应用",null).create();
-        d.setOnShowListener(v->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
-            float[] n=new float[4];
-            for(int k=0;k<4;k++)try{
-                n[k]=Float.parseFloat(fields[k].getText().toString());
-                if(!Float.isFinite(n[k]))throw new NumberFormatException();
-            }catch(NumberFormatException e){fields[k].setError("请输入有效数字");return;}
-            float hw=item.area.width()*n[2]/200,hh=item.area.height()*n[2]/200;
-            float x=n[0]/100,y=n[1]/100;
-            if(n[2]<=0||n[2]>500||x-hw<0||x+hw>1||y-hh<0||y+hh>1){
-                fields[2].setError("尺寸或位置超出页面");return;
-            }
-            RectF r=new RectF(x-hw,y-hh,x+hw,y+hh);float angle=n[3]%360;
-            d.dismiss();mutate("正在更新图片…",()->editor.editImage(p,item.id,r,angle,false));
-        }));d.show();
+    private void deleteSelectedImage(){
+        if(busy||selectedImageId==null||!canvas.hasPage()||tool!=PdfCanvas.Tool.IMAGE_EDIT)return;
+        final String id=selectedImageId;final int p=page;
+        selectedImageId=null;
+        mutate("正在删除图片…",()->editor.editImage(p,id,new RectF(),0,true));
     }
     private void placeImage(RectF r){
         if(pendingImage==null)return;
         final Bitmap b=pendingImage;final int p=page;
         // Keep the selected bitmap until the serial worker has finished with it.
-        pendingImage=null;tool=PdfCanvas.Tool.BROWSE;canvas.setTool(tool);
+        pendingImage=null;tool=PdfCanvas.Tool.IMAGE_EDIT;toolsExpanded=false;
+        final String id=UUID.randomUUID().toString();selectedImageId=id;canvas.setTool(tool);
         mutate("正在插入图片…",()->{
-            try{return editor.image(p,b,r);}finally{b.recycle();}
+            try{return editor.image(p,b,r,id);}finally{b.recycle();}
         });
     }
     @Override public void onBackPressed(){
         if(busy){Toast.makeText(this,"请等待当前操作完成",Toast.LENGTH_SHORT).show();return;}
+        if(tool==PdfCanvas.Tool.IMAGE_EDIT){finishImageEditing();return;}
         if(dirty)new AlertDialog.Builder(this).setTitle("退出编辑？").setMessage("尚未导出修改。")
             .setNegativeButton("继续编辑",null).setPositiveButton("退出",(d,w)->finish()).show();
         else super.onBackPressed();

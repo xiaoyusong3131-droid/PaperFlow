@@ -2,6 +2,10 @@ package com.paperflow.editor;
 
 import android.content.Context;
 import android.graphics.RectF;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
@@ -93,6 +97,69 @@ public class PdfEditorDeviceTest {
                 assertFalse(text.contains("Page 1"));
                 assertTrue(text.contains("Updated"));
                 assertTrue(text.contains("Keep this text"));
+            }finally{exported.delete();}
+        }
+    }
+
+    private static int pixel(Bitmap b,float u,float v){
+        return b.getPixel(Math.max(0,Math.min(b.getWidth()-1,(int)(u*b.getWidth()))),
+            Math.max(0,Math.min(b.getHeight()-1,(int)(v*b.getHeight()))));
+    }
+    private static boolean red(int c){return Color.red(c)>200&&Color.green(c)<70&&Color.blue(c)<70;}
+    private static boolean blue(int c){return Color.blue(c)>200&&Color.green(c)<70&&Color.red(c)<70;}
+    private static boolean white(int c){return Color.red(c)>235&&Color.green(c)>235&&Color.blue(c)>235;}
+    @Test public void editableImagePreviewAndExport()throws Exception{
+        try(PdfEditor editor=new PdfEditor(context())){
+            editor.open(new ByteArrayInputStream(fixture()));
+            Bitmap picture=Bitmap.createBitmap(120,60,Bitmap.Config.ARGB_8888);
+            Canvas c=new Canvas(picture);Paint p=new Paint();
+            p.setColor(Color.RED);c.drawRect(0,0,60,60,p);
+            p.setColor(Color.BLUE);c.drawRect(60,0,120,60,p);
+            try{
+                editor.change(0,()->editor.image(0,picture,new RectF(.15f,.35f,.45f,.55f),"test-image"));
+            }finally{picture.recycle();}
+            PdfEditor.ImageItem original=editor.images(0).get(0);
+            float u=original.area.centerX()-original.area.width()/4,v=original.area.centerY();
+            PdfEditor.Rendered normal=editor.render(0,false);
+            try{assertTrue("inserted red pixels",red(pixel(normal.bitmap,u,v)));}
+            finally{normal.recycle();}
+            PdfEditor.Rendered preview=editor.render(0,false,true,original.id);
+            try{
+                assertNotNull(preview.selectedImage);assertNotNull(preview.imageBitmap);
+                assertTrue("no old image ghost",white(pixel(preview.bitmap,u,v)));
+                assertTrue(red(pixel(preview.imageBitmap,.25f,.5f)));
+                assertTrue(blue(pixel(preview.imageBitmap,.75f,.5f)));
+            }finally{preview.recycle();}
+            // Rendering the preview must not remove the stamp from the document.
+            assertEquals(1,editor.images(0).size());
+            normal=editor.render(0,false);
+            try{assertTrue(red(pixel(normal.bitmap,u,v)));}finally{normal.recycle();}
+            float hw=original.area.width()/2,hh=original.area.height()/2;
+            RectF target=new RectF(.7f-hw,.65f-hh,.7f+hw,.65f+hh);
+            editor.change(0,()->editor.editImage(0,original.id,target,90,false));
+            normal=editor.render(0,false);
+            try{
+                assertTrue(white(pixel(normal.bitmap,u,v)));
+                float dy=target.width()*normal.bitmap.getWidth()/normal.bitmap.getHeight()/4;
+                assertTrue("red side rotated to top",red(pixel(normal.bitmap,.7f,.65f-dy)));
+                assertTrue("blue side rotated to bottom",blue(pixel(normal.bitmap,.7f,.65f+dy)));
+            }finally{normal.recycle();}
+            editor.undo(0);assertEquals(.3f,editor.images(0).get(0).area.centerX(),.001f);
+            editor.redo(0);assertEquals(90f,editor.images(0).get(0).angle,.001f);
+            File exported=editor.exportTemp();
+            try(PdfEditor reopened=new PdfEditor(context());InputStream in=new FileInputStream(exported)){
+                reopened.open(in);
+                PdfEditor.ImageItem saved=reopened.images(0).get(0);
+                assertEquals(original.id,saved.id);assertEquals(.7f,saved.area.centerX(),.001f);
+                assertEquals(.65f,saved.area.centerY(),.001f);assertEquals(90f,saved.angle,.001f);
+                reopened.change(0,()->reopened.rotate(0,90));
+                PdfEditor.ImageItem rotated=reopened.images(0).get(0);
+                assertEquals(.35f,rotated.area.centerX(),.001f);
+                assertEquals(.7f,rotated.area.centerY(),.001f);
+                assertEquals(-180f,rotated.angle,.001f);
+                reopened.change(0,()->reopened.editImage(0,rotated.id,rotated.area,rotated.angle,true));
+                assertTrue(reopened.images(0).isEmpty());
+                reopened.undo(0);assertEquals(1,reopened.images(0).size());
             }finally{exported.delete();}
         }
     }

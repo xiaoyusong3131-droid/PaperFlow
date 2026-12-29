@@ -8,17 +8,28 @@ import java.util.*;
 /** The page bitmap is never a scroll container. Page navigation is explicit,
  *  and a horizontal swipe turns pages only at fit zoom in browse mode. */
 final class PdfCanvas extends View {
-    enum Tool { BROWSE, TEXT, IMAGE, RECT, LINE, INK, ORIGINAL, CROP }
+    enum Tool { BROWSE, TEXT, IMAGE, RECT, LINE, INK, ORIGINAL, CROP, IMAGE_EDIT }
     interface Listener {
         void turn(int delta);
         void tap(float u,float v);
         void gesture(Tool tool,List<float[]> points);
+        void imageSelected(String id);
+        void imageChanged(String id,RectF area,float angle);
     }
     private final Listener listener;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final ScaleGestureDetector scaler;
     private final ArrayList<float[]> points=new ArrayList<>();
-    private Bitmap bitmap;
+    private Bitmap bitmap,imageBitmap;
+    private List<PdfEditor.ImageItem> images=Collections.emptyList();
+    private PdfEditor.ImageItem selectedImage;
+    private ImageTransform gestureStart,preview;
+    private RectF gesturePage;
+    private enum ImageDrag { MOVE, SCALE, ROTATE }
+    private ImageDrag imageDrag;
+    private int cornerX,cornerY;
+    private static final int BLUE=0xff2863e8;
+    private static final int[][] CORNERS={{-1,-1},{1,-1},{1,1},{-1,1}};
     private List<PdfEditor.TextRun> runs=Collections.emptyList();
     private Tool tool=Tool.BROWSE;
     private float zoom=1,offsetX=0,offsetY=0;
@@ -35,7 +46,7 @@ final class PdfCanvas extends View {
         setLayerType(View.LAYER_TYPE_SOFTWARE,null);
         scaler=new ScaleGestureDetector(context,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
             @Override public boolean onScaleBegin(ScaleGestureDetector d){
-                multi=true;points.clear();
+                multi=true;points.clear();cancelImageGesture();
                 lastFocusX=d.getFocusX();lastFocusY=d.getFocusY();
                 invalidate();return bitmap!=null;
             }
@@ -55,18 +66,45 @@ final class PdfCanvas extends View {
         scaler.setQuickScaleEnabled(false);
     }
     boolean hasPage(){return bitmap!=null;}
+    boolean hasEditableImages(){return !images.isEmpty();}
     List<PdfEditor.TextRun> runs(){return runs;}
+    void updateSelectedImage(String id,RectF area,float angle){
+        if(selectedImage==null||!selectedImage.id.equals(id))return;
+        selectedImage=new PdfEditor.ImageItem(id,new RectF(area),angle);
+        List<PdfEditor.ImageItem> updated=new ArrayList<>(images);
+        for(int k=0;k<updated.size();k++)if(id.equals(updated.get(k).id)){
+            updated.set(k,selectedImage);break;
+        }
+        images=updated;cancelImageGesture();invalidate();
+    }
     void setPage(Bitmap next,List<PdfEditor.TextRun> text){setPage(next,text,true);}
     void setPage(Bitmap next,List<PdfEditor.TextRun> text,boolean resetView){
+        setPage(next,text,Collections.emptyList(),null,null,resetView);
+    }
+    void setPage(PdfEditor.Rendered rendered,boolean resetView){
+        setPage(rendered.bitmap,rendered.runs,rendered.images,rendered.selectedImage,
+            rendered.imageBitmap,resetView);
+    }
+    private void setPage(Bitmap next,List<PdfEditor.TextRun> text,List<PdfEditor.ImageItem> items,
+                         PdfEditor.ImageItem selected,Bitmap layer,boolean resetView){
         if(bitmap!=null&&bitmap!=next)bitmap.recycle();
+        if(imageBitmap!=null&&imageBitmap!=layer)imageBitmap.recycle();
         bitmap=next;runs=text==null?Collections.emptyList():text;
+        images=items;selectedImage=selected;imageBitmap=layer;
+        cancelImageGesture();
         if(resetView){zoom=1;offsetX=offsetY=0;}
         if(next!=null)constrain();
         points.clear();started=false;multi=true;
-        if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);
-        invalidate();
+        disallowIntercept(false);invalidate();
     }
-    void setTool(Tool t){tool=t;points.clear();invalidate();}
+    void setTool(Tool t){
+        if(tool!=t){cancelImageGesture();points.clear();started=false;multi=true;}
+        tool=t;invalidate();
+    }
+    private void disallowIntercept(boolean disallow){
+        if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(disallow);
+    }
+    private void cancelImageGesture(){imageDrag=null;gestureStart=null;gesturePage=null;preview=null;}
     void setInk(int c,float w){ink=c;stroke=w;invalidate();}
     private float dp(float n){return n*density;}
     private RectF pageRect(){
@@ -84,7 +122,10 @@ final class PdfCanvas extends View {
         offsetX=Math.max(-maxX,Math.min(maxX,offsetX));
         offsetY=Math.max(-maxY,Math.min(maxY,offsetY));
     }
-    @Override protected void onSizeChanged(int w,int h,int oldW,int oldH){constrain();}
+    @Override protected void onSizeChanged(int w,int h,int oldW,int oldH){
+        if(imageDrag!=null){cancelImageGesture();multi=true;}
+        constrain();
+    }
     private float[] point(float x,float y){
         RectF r=pageRect();
         return new float[]{PageMath.clamp((x-r.left)/r.width()),PageMath.clamp((y-r.top)/r.height())};
@@ -99,6 +140,13 @@ final class PdfCanvas extends View {
         c.drawRect(r,paint);paint.clearShadowLayer();
         c.drawBitmap(bitmap,null,r,paint);
         c.save();c.clipRect(r);
+        if(tool==Tool.IMAGE_EDIT&&selectedImage!=null&&imageBitmap!=null){
+            ImageTransform g=preview!=null?preview:geometry(r,selectedImage);
+            c.save();c.translate(r.left+g.cx,r.top+g.cy);c.rotate(g.angle);
+            paint.setStyle(Paint.Style.FILL);paint.setColor(Color.WHITE);
+            c.drawBitmap(imageBitmap,null,new RectF(-g.w/2,-g.h/2,g.w/2,g.h/2),paint);
+            c.restore();
+        }
         if(tool==Tool.ORIGINAL){
             for(PdfEditor.TextRun run:runs){
                 RectF b=new RectF(px(r,run.bounds.left),py(r,run.bounds.top),
@@ -128,17 +176,170 @@ final class PdfCanvas extends View {
             }
         }
         paint.setStyle(Paint.Style.FILL);c.restore();
+        if(tool==Tool.IMAGE_EDIT){
+            if(selectedImage!=null&&imageBitmap!=null)
+                drawImageFrame(c,r,preview!=null?preview:geometry(r,selectedImage));
+            else{
+                // The thin outlines identify the actual selectable images, not a list.
+                c.save();c.clipRect(r);
+                paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1.2f));
+                paint.setColor(0xaa2863e8);
+                paint.setPathEffect(new DashPathEffect(new float[]{dp(5),dp(3)},0));
+                for(PdfEditor.ImageItem item:images)c.drawPath(frame(r,geometry(r,item)),paint);
+                paint.setPathEffect(null);paint.setStyle(Paint.Style.FILL);c.restore();
+            }
+        }
+    }
+    private ImageTransform geometry(RectF r,PdfEditor.ImageItem item){
+        return new ImageTransform(item.area.centerX()*r.width(),item.area.centerY()*r.height(),
+            item.area.width()*r.width(),item.area.height()*r.height(),item.angle);
+    }
+    private Path frame(RectF r,ImageTransform g){
+        Path p=new Path();
+        for(int k=0;k<CORNERS.length;k++){
+            float[] q=g.corner(CORNERS[k][0],CORNERS[k][1]);
+            if(k==0)p.moveTo(r.left+q[0],r.top+q[1]);else p.lineTo(r.left+q[0],r.top+q[1]);
+        }
+        p.close();return p;
+    }
+    /** Rotation knob uses the first visible side, so images near an edge remain editable.
+     *  Return the attachment point and knob center in view coordinates. */
+    private float[] rotationKnob(RectF r,ImageTransform g){
+        float d=dp(30),margin=dp(15);
+        float[][] sides={{0,-g.h/2,0,-d},{0,g.h/2,0,d},{g.w/2,0,d,0},{-g.w/2,0,-d,0}};
+        float[] best=null;float bestScore=-Float.MAX_VALUE;
+        for(float[] s:sides){
+            float[] a=g.at(s[0],s[1]),b=g.at(s[0]+s[2],s[1]+s[3]);
+            float x=r.left+b[0],y=r.top+b[1];
+            float score=Math.min(Math.min(x,getWidth()-x),Math.min(y,getHeight()-y));
+            float[] candidate={r.left+a[0],r.top+a[1],x,y};
+            if(score>=margin)return candidate;
+            if(score>bestScore){bestScore=score;best=candidate;}
+        }
+        return best;
+    }
+    private float cornerRadius(ImageTransform g){
+        return Math.min(dp(5.5f),Math.max(dp(2.5f),Math.min(g.w,g.h)*.16f));
+    }
+    private void drawImageFrame(Canvas c,RectF r,ImageTransform g){
+        Path path=frame(r,g);
+        paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(3.5f));paint.setColor(Color.WHITE);
+        c.drawPath(path,paint);paint.setStrokeWidth(dp(1.6f));paint.setColor(BLUE);c.drawPath(path,paint);
+        float radius=cornerRadius(g);
+        for(int[] corner:CORNERS){
+            float[] q=g.corner(corner[0],corner[1]);float x=r.left+q[0],y=r.top+q[1];
+            paint.setStyle(Paint.Style.FILL);paint.setColor(Color.WHITE);c.drawCircle(x,y,radius,paint);
+            paint.setStyle(Paint.Style.STROKE);paint.setColor(BLUE);paint.setStrokeWidth(dp(1.5f));
+            c.drawCircle(x,y,radius,paint);
+        }
+        float[] k=rotationKnob(r,g);
+        paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1.6f));paint.setColor(BLUE);
+        c.drawLine(k[0],k[1],k[2],k[3],paint);
+        paint.setStyle(Paint.Style.FILL);paint.setColor(Color.WHITE);c.drawCircle(k[2],k[3],dp(11),paint);
+        paint.setStyle(Paint.Style.STROKE);paint.setColor(BLUE);c.drawCircle(k[2],k[3],dp(11),paint);
+        RectF arc=new RectF(k[2]-dp(5),k[3]-dp(5),k[2]+dp(5),k[3]+dp(5));
+        c.drawArc(arc,-90,270,false,paint);
+        c.drawLine(k[2]-dp(5),k[3],k[2]-dp(8),k[3]+dp(1),paint);
+        c.drawLine(k[2]-dp(5),k[3],k[2]-dp(3),k[3]+dp(3),paint);
+        paint.setStyle(Paint.Style.FILL);
+    }
+    private String hitImage(RectF r,float x,float y){
+        if(!r.contains(x,y))return null;
+        for(int i=images.size()-1;i>=0;i--){
+            PdfEditor.ImageItem item=images.get(i);
+            if(geometry(r,item).contains(x-r.left,y-r.top,dp(3)))return item.id;
+        }
+        return null;
+    }
+    private void startImageGesture(float x,float y){
+        cancelImageGesture();
+        if(selectedImage==null||imageBitmap==null)return;
+        RectF r=pageRect();ImageTransform g=geometry(r,selectedImage);
+        float[] knob=rotationKnob(r,g);
+        if(Math.hypot(x-knob[2],y-knob[3])<=dp(18))imageDrag=ImageDrag.ROTATE;
+        else{
+            float best=Math.min(dp(19),Math.max(dp(6),Math.min(g.w,g.h)*.32f));
+            for(int[] corner:CORNERS){
+                float[] q=g.corner(corner[0],corner[1]);
+                float distance=(float)Math.hypot(x-r.left-q[0],y-r.top-q[1]);
+                if(distance<=best){
+                    best=distance;imageDrag=ImageDrag.SCALE;cornerX=corner[0];cornerY=corner[1];
+                }
+            }
+            if(imageDrag==null&&r.contains(x,y)&&g.contains(x-r.left,y-r.top,0))
+                imageDrag=ImageDrag.MOVE;
+        }
+        if(imageDrag!=null){gestureStart=g;preview=g;gesturePage=r;}
+    }
+    private void updateImageGesture(float x,float y){
+        if(imageDrag==null||gestureStart==null)return;
+        float dx=x-downX,dy=y-downY;
+        switch(imageDrag){
+            case MOVE:preview=gestureStart.move(dx,dy,gesturePage.width(),gesturePage.height());break;
+            case SCALE:preview=gestureStart.scale(cornerX,cornerY,dx,dy,
+                Math.min(dp(28),Math.min(gesturePage.width(),gesturePage.height())*.08f),
+                2*Math.max(gesturePage.width(),gesturePage.height()),
+                gesturePage.width(),gesturePage.height());break;
+            case ROTATE:preview=gestureStart.rotate(downX-gesturePage.left,downY-gesturePage.top,
+                x-gesturePage.left,y-gesturePage.top);break;
+        }
+    }
+    private boolean imageTouch(MotionEvent e){
+        scaler.onTouchEvent(e);
+        float x=e.getX(),y=e.getY();
+        switch(e.getActionMasked()){
+            case MotionEvent.ACTION_DOWN:
+                disallowIntercept(true);downX=lastX=x;downY=lastY=y;multi=false;
+                startImageGesture(x,y);invalidate();return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                multi=true;cancelImageGesture();invalidate();return true;
+            case MotionEvent.ACTION_MOVE:
+                if(multi||scaler.isInProgress())return true;
+                if(imageDrag!=null)updateImageGesture(x,y);
+                else if(zoom>1.001f){
+                    offsetX+=x-lastX;offsetY+=y-lastY;constrain();
+                }
+                lastX=x;lastY=y;invalidate();return true;
+            case MotionEvent.ACTION_UP:
+                disallowIntercept(false);
+                if(!multi){
+                    if(imageDrag!=null){
+                        updateImageGesture(x,y);
+                        ImageTransform g=preview;RectF r=gesturePage;
+                        // One committed PDF change per gesture, never one per motion event.
+                        boolean changed=g!=null&&g.differs(gestureStart)&&
+                            Math.hypot(x-downX,y-downY)>=dp(2);
+                        String id=selectedImage.id;
+                        cancelImageGesture();
+                        if(changed){
+                            RectF area=new RectF((g.cx-g.w/2)/r.width(),(g.cy-g.h/2)/r.height(),
+                                (g.cx+g.w/2)/r.width(),(g.cy+g.h/2)/r.height());
+                            listener.imageChanged(id,area,g.angle);
+                        }
+                    }else if(Math.hypot(x-downX,y-downY)<dp(12)){
+                        String id=hitImage(pageRect(),x,y);
+                        if(!Objects.equals(id,selectedImage==null?null:selectedImage.id))
+                            listener.imageSelected(id);
+                        performClick();
+                    }
+                }
+                cancelImageGesture();invalidate();return true;
+            case MotionEvent.ACTION_CANCEL:
+                disallowIntercept(false);cancelImageGesture();multi=false;invalidate();return true;
+            default:return true;
+        }
     }
     @Override public boolean onTouchEvent(android.view.MotionEvent e){
         if(bitmap==null||!isEnabled()){
             if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);
             return false;
         }
+        if(tool==Tool.IMAGE_EDIT)return imageTouch(e);
         scaler.onTouchEvent(e);
         float x=e.getX(),y=e.getY();
         switch(e.getActionMasked()){
             case MotionEvent.ACTION_DOWN:
-                getParent().requestDisallowInterceptTouchEvent(true);
+                disallowIntercept(true);
                 downX=lastX=x;downY=lastY=y;multi=false;
                 started=pageRect().contains(x,y);points.clear();
                 if(started&&isDragTool())points.add(point(x,y));
@@ -159,7 +360,7 @@ final class PdfCanvas extends View {
                 }
                 lastX=x;lastY=y;invalidate();return true;
             case MotionEvent.ACTION_UP:
-                getParent().requestDisallowInterceptTouchEvent(false);
+                disallowIntercept(false);
                 if(!multi){
                     float dx=x-downX,dy=y-downY;
                     boolean tap=Math.hypot(dx,dy)<dp(12);
@@ -171,7 +372,11 @@ final class PdfCanvas extends View {
                     if(tool==Tool.BROWSE){
                         if(zoom<=1.001f&&Math.abs(dx)>dp(55)&&Math.abs(dx)>1.4f*Math.abs(dy))
                             listener.turn(dx<0?1:-1);
-                        else if(tap)performClick();
+                        else if(tap){
+                            String id=hitImage(pageRect(),x,y);
+                            if(id!=null)listener.imageSelected(id);
+                            performClick();
+                        }
                     }else if(started){
                         if(isDragTool()&&!tap){
                             if(points.size()==1)points.add(point(x,y));
@@ -186,7 +391,7 @@ final class PdfCanvas extends View {
                 points.clear();invalidate();return true;
             case MotionEvent.ACTION_CANCEL:
                 points.clear();multi=false;invalidate();
-                getParent().requestDisallowInterceptTouchEvent(false);return true;
+                disallowIntercept(false);return true;
             default:return true;
         }
     }
