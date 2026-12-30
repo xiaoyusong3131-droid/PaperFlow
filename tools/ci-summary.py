@@ -12,7 +12,7 @@ device = os.environ.get("DEVICE_OUTCOME", "unknown")
 candidate = os.environ.get("CANDIDATE_OUTCOME", "unknown")
 verified = os.environ.get("VERIFIED_OUTCOME", "unknown")
 lines = [
-    "# PaperFlow v1.18 build and verification", "",
+    "# PaperFlow v1.19 build and verification", "",
     f"- APK build: {build}",
     f"- Candidate APK upload: {candidate}",
     f"- JVM tests and Android test compilation: {unit}",
@@ -20,9 +20,9 @@ lines = [
     f"- Verified APK upload: {verified}", "",
 ]
 if verified == "success":
-    lines += ["Use the `PaperFlow-APK-v1.18` artifact. All configured gates passed.", ""]
+    lines += ["Use the `PaperFlow-APK-v1.19` artifact. All configured gates passed.", ""]
 elif candidate == "success":
-    lines += ["The APK was compiled and preserved as `PaperFlow-APK-v1.18-UNVERIFIED`.",
+    lines += ["The APK was compiled and preserved as `PaperFlow-APK-v1.19-UNVERIFIED`.",
               "At least one subsequent verification/upload step did not complete successfully. Do not treat it as verified.", ""]
 else:
     lines += ["No successful candidate upload was reported. Check the failing step.", ""]
@@ -53,7 +53,7 @@ for filename in ("static-check.log", "build.log", "unit-test.log", "device-test.
     lines += [f"## {filename}", "", "```text"]
     lines.extend(content[i][:500] for i in sorted(chosen))
     lines += ["```", ""]
-lines += ["Full reports, logs, APK hashes, and emulator diagnostics: `PaperFlow-diagnostics-v1.18`.", ""]
+lines += ["Full reports, logs, APK hashes, and emulator diagnostics: `PaperFlow-diagnostics-v1.19`.", ""]
 summary = "\n".join(lines)
 (diag / "summary.md").write_text(summary, encoding="utf-8")
 with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:

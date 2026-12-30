@@ -645,7 +645,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         homeClear=action("清空",BG,MUTED,0,this::clearRecent);recentHead.addView(homeClear,lp(-2,dp(44)));
         box.addView(recentHead,lp(-1,-2));
         recentRows=column();recentRows.setBackground(rounded(PAPER,16,LINE));box.addView(recentRows,lp(-1,-2));
-        homeHeading(box,"PaperFlow  1.18  ·  文件内容不上传",11,MUTED,20);
+        homeHeading(box,"PaperFlow  1.19  ·  文件内容不上传",11,MUTED,20);
         home.addView(box,new ScrollView.LayoutParams(-1,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL));
         root.addView(home,new LinearLayout.LayoutParams(-1,0,1));
     }
