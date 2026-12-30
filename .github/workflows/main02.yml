@@ -1,4 +1,4 @@
-name: Build PaperFlow APK v1.15 (full-font import + CMYK tests)
+name: Build PaperFlow APK v1.17 (full verification)
 
 on:
   workflow_dispatch:
@@ -11,232 +11,176 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 75
     env:
       PAPERFLOW_DIAGNOSTICS: ${{ github.workspace }}/paperflow-ci-diagnostics
-
     steps:
       - name: Checkout source
-        uses: actions/checkout@v7
-
-      - name: Free disk space for Android emulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "Disk space before cleanup:"
-          df -h "$HOME"
-          # These preinstalled toolchains are not used by this Java Android app.
-          # Do not delete the Android SDK, Java, Gradle, or repository files.
-          sudo rm -rf -- /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          echo "Disk space after cleanup:"
-          df -h "$HOME"
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/checkout@v7.0.1
         with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+          persist-credentials: false
 
       - name: Detect project directory
         id: project
         shell: bash
         run: |
+          set -euo pipefail
           if [[ -f settings.gradle && -f app/build.gradle ]]; then
             echo "dir=." >> "$GITHUB_OUTPUT"
           elif [[ -f PaperFlow-Android/settings.gradle && -f PaperFlow-Android/app/build.gradle ]]; then
             echo "dir=PaperFlow-Android" >> "$GITHUB_OUTPUT"
           else
-            echo "Could not find the PaperFlow Android project root."
+            echo "::error::Could not find the PaperFlow Android project root."
             exit 1
           fi
 
-      - name: Install Android SDK 35
+      - name: Free disk space for emulator
         shell: bash
         run: |
-          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]]; then
-            sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+          set -euo pipefail
+          mkdir -p "$PAPERFLOW_DIAGNOSTICS"
+          df -h "$HOME"
+          # Only unused hosted-runner toolchains, never Android SDK or repository data.
+          sudo rm -rf -- /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL || echo "::warning::Some optional disk cleanup was unsuccessful."
+          df -h "$HOME" | tee "$PAPERFLOW_DIAGNOSTICS/disk-space.txt"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6.2.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Static source and compatibility checks
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tools/verify-static.sh 2>&1 | tee "$PAPERFLOW_DIAGNOSTICS/static-check.log"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install and check Android SDK 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$sdk" ]]; then
+            echo "::error::Android SDK path is missing."
+            exit 1
           fi
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          if [[ ! -f "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/35.0.0/aapt2" ]]; then
+            sdkmanager --install "platforms;android-35" "build-tools;35.0.0" || sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -s "$sdk/platforms/android-35/android.jar"
+          test -x "$sdk/build-tools/35.0.0/aapt2"
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
 
-      - name: Run unit tests and build debug APK
+      - name: Build debug APK
         id: build
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$PAPERFLOW_DIAGNOSTICS"
-          gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug --console=plain --stacktrace 2>&1 | tee "$PAPERFLOW_DIAGNOSTICS/build.log"
+          gradle --no-daemon --max-workers=2 :app:assembleDebug --console=plain --stacktrace 2>&1 | tee "$PAPERFLOW_DIAGNOSTICS/build.log"
           test -s app/build/outputs/apk/debug/app-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-debug.apk > "$PAPERFLOW_DIAGNOSTICS/candidate-sha256.txt"
 
-      - name: Compile Android instrumentation tests
-        id: test_compile
+      # Preserve a compiled candidate before running emulator-dependent steps.
+      # This is explicitly NOT a verified APK.
+      - name: Preserve compiled UNVERIFIED APK
+        id: candidate
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: PaperFlow-APK-v1.17-UNVERIFIED
+          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Run JVM tests and compile Android instrumentation tests
+        id: unit
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
           set -euo pipefail
-          gradle --no-daemon :app:assembleDebugAndroidTest --console=plain --stacktrace 2>&1 | tee "$PAPERFLOW_DIAGNOSTICS/test-compile.log"
+          gradle --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleDebugAndroidTest --console=plain --stacktrace 2>&1 | tee "$PAPERFLOW_DIAGNOSTICS/unit-test.log"
 
       - name: Enable Android emulator hardware acceleration
         shell: bash
         run: |
+          set -euo pipefail
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          df -h "$HOME"
 
-      - name: Verify PDF colors and full-font import on Android emulator
-        id: color_test
-        timeout-minutes: 25
-        env:
-          PAPERFLOW_PROJECT: ${{ steps.project.outputs.dir }}
-        uses: reactivecircus/android-emulator-runner@v2
+      - name: Run all Android device test suites
+        id: device
+        timeout-minutes: 40
+        uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           cores: 2
           ram-size: 2048M
-          disk-size: 4096M
-          emulator-boot-timeout: 420
+          disk-size: 2048M
+          emulator-boot-timeout: 600
           disable-animations: true
+          disable-spellchecker: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
-          pre-emulator-launch-script: >-
-            bash -e -c 'avd_dir="${ANDROID_AVD_HOME:-$HOME/.android/avd}";
-            df -h "$avd_dir" "$ANDROID_HOME";
-            available=$(df -k --output=avail "$avd_dir" | tail -n 1);
-            if (( available < 6 * 1024 * 1024 )); then
-            echo "::error::Insufficient disk space for emulator: need at least 6 GiB free after system image installation.";
-            exit 1; fi'
-          script: >-
-            bash -c 'set -euo pipefail;
-            cd "$GITHUB_WORKSPACE/$PAPERFLOW_PROJECT";
-            collect_logs() { adb logcat -d -t 4000 > "$PAPERFLOW_DIAGNOSTICS/emulator-logcat.txt" 2>&1 || true; };
-            trap collect_logs EXIT;
-            adb logcat -c || true;
-            gradle --no-daemon :app:connectedDebugAndroidTest
-            -Pandroid.testInstrumentationRunnerArguments.class=com.paperflow.editor.OriginalColorDeviceTest
-            --console=plain --stacktrace --info 2>&1 | tee "$PAPERFLOW_DIAGNOSTICS/color-test.log";
-            gradle --no-daemon :app:connectedDebugAndroidTest
-            -Pandroid.testInstrumentationRunnerArguments.class=com.paperflow.editor.OriginalFontImportDeviceTest
-            --console=plain --stacktrace --info 2>&1 | tee "$PAPERFLOW_DIAGNOSTICS/font-import-test.log"'
+          working-directory: ${{ steps.project.outputs.dir }}
+          pre-emulator-launch-script: df -h "$HOME" "$ANDROID_HOME"
+          script: bash tools/ci-device.sh
+
+      - name: Record verified APK checksum
+        if: ${{ success() && steps.device.outcome == 'success' }}
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum app/build/outputs/apk/debug/app-debug.apk > "$PAPERFLOW_DIAGNOSTICS/verified-sha256.txt"
 
       - name: Upload verified APK
-        if: ${{ success() && steps.color_test.outcome == 'success' }}
-        uses: actions/upload-artifact@v6
+        id: verified
+        if: ${{ success() && steps.device.outcome == 'success' }}
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: PaperFlow-APK-v1.15
+          name: PaperFlow-APK-v1.17
           path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          compression-level: 0
           retention-days: 14
 
-      - name: Upload UNVERIFIED APK for manual testing
-        if: ${{ failure() && steps.build.outcome == 'success' && steps.color_test.outcome != 'success' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: PaperFlow-APK-v1.15-UNVERIFIED
-          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Summarize build and test errors
+      - name: Summarize build and verification results
         if: always()
         shell: bash
         env:
           PAPERFLOW_PROJECT: ${{ steps.project.outputs.dir }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
-          TEST_COMPILE_OUTCOME: ${{ steps.test_compile.outcome }}
-          COLOR_TEST_OUTCOME: ${{ steps.color_test.outcome }}
+          CANDIDATE_OUTCOME: ${{ steps.candidate.outcome }}
+          UNIT_OUTCOME: ${{ steps.unit.outcome }}
+          DEVICE_OUTCOME: ${{ steps.device.outcome }}
+          VERIFIED_OUTCOME: ${{ steps.verified.outcome }}
         run: |
           mkdir -p "$PAPERFLOW_DIAGNOSTICS"
-          python3 - <<'PY'
-          import os
-          import re
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
+          if [[ -f "${PAPERFLOW_PROJECT:-.}/tools/ci-summary.py" ]]; then
+            python3 "${PAPERFLOW_PROJECT:-.}/tools/ci-summary.py"
+          else
+            echo "Project detection or checkout failed; inspect the first failing step." | tee -a "$GITHUB_STEP_SUMMARY" "$PAPERFLOW_DIAGNOSTICS/summary.md"
+          fi
 
-          diag = Path(os.environ["PAPERFLOW_DIAGNOSTICS"])
-          project = Path(os.environ["GITHUB_WORKSPACE"]) / (os.environ.get("PAPERFLOW_PROJECT") or ".")
-          build = os.environ.get("BUILD_OUTCOME", "unknown")
-          test_compile = os.environ.get("TEST_COMPILE_OUTCOME", "unknown")
-          color_test = os.environ.get("COLOR_TEST_OUTCOME", "unknown")
-          lines = [
-              "# PaperFlow build and color-test results",
-              "",
-              f"- APK build: {build}",
-              f"- Android test compilation: {test_compile}",
-              f"- Emulator color verification: {color_test}",
-              "",
-          ]
-          if build == "success" and color_test == "success":
-              lines += ["Color and full-font verification passed. See `PaperFlow-APK-v1.15`.", ""]
-          elif build == "success":
-              lines += [
-                  "The APK compiled, but color or full-font verification did NOT pass.",
-                  "If available, `PaperFlow-APK-v1.15-UNVERIFIED` is for manual testing only.",
-                  "Do not treat this artifact as a verified release.", "",
-              ]
-          else:
-              lines += ["The APK build did not complete successfully.", ""]
-
-          results = project / "app/build/outputs/androidTest-results"
-          xml_files = sorted(results.rglob("*.xml")) if results.exists() else []
-          failures = []
-          for path in xml_files:
-              try:
-                  tree = ET.parse(path)
-              except (OSError, ET.ParseError):
-                  continue
-              for case in tree.getroot().iter("testcase"):
-                  for kind in ("failure", "error"):
-                      for error in case.findall(kind):
-                          name = case.get("classname", "") + "." + case.get("name", "")
-                          message = error.get("message") or (error.text or "").strip() or kind
-                          failures.append((name, message, error.text or ""))
-          if failures:
-              lines += ["## Failed Android test cases", ""]
-              for name, message, detail in failures[:12]:
-                  lines += [f"### {name}", "", "```text", message[:1200]]
-                  if detail:
-                      lines.extend(detail.splitlines()[:12])
-                  lines += ["```", ""]
-          elif color_test != "success":
-              lines += ["No failing test case XML was found. Check the Gradle error excerpts below and the failed step log.", ""]
-
-          for filename in ("build.log", "test-compile.log", "color-test.log", "font-import-test.log"):
-              path = diag / filename
-              if not path.is_file():
-                  continue
-              content = path.read_text(encoding="utf-8", errors="replace").splitlines()
-              indices = [i for i, line in enumerate(content) if
-                  re.search(r"\* What went wrong:|^FAILURE:|^e: |error:| FAILED\b|AssertionError|Caused by:", line)]
-              if not indices:
-                  continue
-              chosen = set()
-              for i in indices[:8]:
-                  chosen.update(range(max(0, i-1), min(len(content), i+7)))
-              lines += [f"## {filename}", "", "```text"]
-              lines.extend(content[i][:500] for i in sorted(chosen))
-              lines += ["```", ""]
-
-          lines += ["Full build, color-test, full-font-test reports and emulator logcat are in `PaperFlow-diagnostics-v1.15`.", ""]
-          summary = "\n".join(lines)
-          (diag / "summary.md").write_text(summary, encoding="utf-8")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
-              output.write(summary + "\n")
-          print(summary)
-          PY
-
-      - name: Upload color test reports and diagnostics
+      - name: Upload test reports and diagnostics
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: PaperFlow-diagnostics-v1.15
+          name: PaperFlow-diagnostics-v1.17
           path: |
             ${{ github.workspace }}/paperflow-ci-diagnostics/
             ${{ steps.project.outputs.dir }}/app/build/reports/androidTests/
