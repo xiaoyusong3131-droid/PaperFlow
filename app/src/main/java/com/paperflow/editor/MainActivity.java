@@ -9,7 +9,9 @@ import android.graphics.drawable.*;
 import android.net.Uri;
 import android.os.*;
 import android.provider.OpenableColumns;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.*;
 import android.widget.*;
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
@@ -73,9 +75,9 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     private PendingFontEdit pendingFontEdit;
     private static final class PendingFontEdit{
         final AlertDialog dialog;final EditText input;final PdfEditor.TextRun original;
-        final TextView fontButton;
-        PendingFontEdit(AlertDialog d,EditText i,PdfEditor.TextRun r,TextView b){
-            dialog=d;input=i;original=r;fontButton=b;
+        final TextView fontButton,errorView;
+        PendingFontEdit(AlertDialog d,EditText i,PdfEditor.TextRun r,TextView b,TextView e){
+            dialog=d;input=i;original=r;fontButton=b;errorView=e;
         }
     }
     private String startupStage="创建 Activity";
@@ -150,6 +152,24 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         TextView t=text(s,13,fg,true);t.setGravity(Gravity.CENTER);t.setMinHeight(dp(44));
         t.setPadding(dp(12),0,dp(12),0);t.setBackground(ripple(fill,12,border));
         t.setOnClickListener(v->click.run());return t;
+    }
+    private TextView inlineError(){
+        TextView t=text("",12,0xffb42318,false);
+        t.setVisibility(View.GONE);
+        t.setPadding(dp(12),dp(10),dp(12),dp(10));
+        t.setBackground(rounded(0xfffff1f0,12,0xfffecaca));
+        return t;
+    }
+    private void clearInlineError(EditText input,TextView errorView){
+        if(input!=null)input.setError(null);
+        if(errorView!=null){errorView.setText("");errorView.setVisibility(View.GONE);}
+    }
+    private void showInlineError(EditText input,TextView errorView,String message){
+        if(message==null||message.trim().isEmpty())return;
+        if(errorView!=null){
+            if(input!=null)input.setError(null);
+            errorView.setText(message);errorView.setVisibility(View.VISIBLE);
+        }else if(input!=null)input.setError(message);
     }
     private LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
     private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -625,7 +645,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         homeClear=action("清空",BG,MUTED,0,this::clearRecent);recentHead.addView(homeClear,lp(-2,dp(44)));
         box.addView(recentHead,lp(-1,-2));
         recentRows=column();recentRows.setBackground(rounded(PAPER,16,LINE));box.addView(recentRows,lp(-1,-2));
-        homeHeading(box,"PaperFlow  1.17  ·  文件内容不上传",11,MUTED,20);
+        homeHeading(box,"PaperFlow  1.18  ·  文件内容不上传",11,MUTED,20);
         home.addView(box,new ScrollView.LayoutParams(-1,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL));
         root.addView(home,new LinearLayout.LayoutParams(-1,0,1));
     }
@@ -1106,13 +1126,14 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             task("正在读取完整字体…",()->readFullFont(uri,filename),bytes->{
                 String value=TextBlockLayout.normalize(pending.input.getText().toString());
                 if(value.trim().isEmpty()){
-                    pending.input.setError("请输入要替换的文字，或使用删除原文");
+                    showInlineError(pending.input,pending.errorView,"请输入要替换的文字，或使用删除原文");
                     return;
                 }
+                clearInlineError(pending.input,pending.errorView);
                 submitOriginalWithFont(pending,bytes,value);
             },error->{
                 if(pending.dialog.isShowing()){
-                    pending.input.setError(error.getMessage()==null?"字体文件读取失败":error.getMessage());
+                    showInlineError(pending.input,pending.errorView,error.getMessage()==null?"字体文件读取失败":error.getMessage());
                 }else showError(error);
             });
         }else if(request==IMAGE){
@@ -1290,16 +1311,26 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         input.setTextSize(16);input.setMinLines(3);input.setMaxLines(8);
         input.setText(original.text);input.setSelection(input.length());
         box.addView(input,lp(-1,-2));
+        TextView errorView=inlineError();
+        LinearLayout.LayoutParams errorParams=lp(-1,-2);errorParams.topMargin=dp(8);
+        box.addView(errorView,errorParams);
+        input.addTextChangedListener(new TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){
+                clearInlineError(input,errorView);
+            }
+            @Override public void afterTextChanged(Editable s){}
+        });
         final AlertDialog[] dialogRef=new AlertDialog[1];
         final TextView[] fontButtonRef=new TextView[1];
         TextView fontButton=action("导入完整字体（TTF）",PALE,BLUE,0,
-            ()->chooseOriginalFont(dialogRef[0],input,original,fontButtonRef[0]));
+            ()->chooseOriginalFont(dialogRef[0],input,original,fontButtonRef[0],errorView));
         fontButtonRef[0]=fontButton;
         fontButton.setEnabled(original.style!=null&&!original.legacyStyle);
         LinearLayout.LayoutParams fontParams=lp(-1,dp(42));fontParams.topMargin=dp(6);
         box.addView(fontButton,fontParams);
         TextView online=action("在线查找 / 下载字体",BLUE,PAPER,0,()->
-            chooseOnlineFont(new PendingFontEdit(dialogRef[0],input,original,fontButton)));
+            chooseOnlineFont(new PendingFontEdit(dialogRef[0],input,original,fontButton,errorView)));
         online.setEnabled(original.style!=null&&!original.legacyStyle);
         LinearLayout.LayoutParams onlineParams=lp(-1,dp(42));onlineParams.topMargin=dp(6);
         box.addView(online,onlineParams);
@@ -1320,7 +1351,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             .setPositiveButton("替换",null).create();
         dialog.setOnShowListener(d->{
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(w->
-                submitOriginal(dialog,input,original,fontButton,""));
+                submitOriginal(dialog,input,original,fontButton,errorView,""));
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
                 String value=TextBlockLayout.normalize(input.getText().toString());
                 if(value.equals(original.text)){dialog.dismiss();return;}
@@ -1329,7 +1360,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
                 if(value.split("\\n",-1).length>TextBlockLayout.MAX_LINES){
                     input.setError("每次最多 80 行文字");return;
                 }
-                submitOriginal(dialog,input,original,fontButton,value);
+                submitOriginal(dialog,input,original,fontButton,errorView,value);
             });
         });
         dialogRef[0]=dialog;
@@ -1345,12 +1376,13 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(!locked);
     }
     private void chooseOriginalFont(AlertDialog dialog,EditText input,PdfEditor.TextRun original,
-                                    TextView fontButton){
+                                    TextView fontButton,TextView errorView){
         if(dialog==null||!dialog.isShowing()||busy||original.style==null){
-            if(input!=null)input.setError("当前文字没有可导入的原字体信息");
+            showInlineError(input,errorView,"当前文字没有可导入的原字体信息");
             return;
         }
-        pendingFontEdit=new PendingFontEdit(dialog,input,original,fontButton);
+        clearInlineError(input,errorView);
+        pendingFontEdit=new PendingFontEdit(dialog,input,original,fontButton,errorView);
         Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT);
         picker.setType("*/*");
         picker.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{
@@ -1389,7 +1421,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             .setNeutralButton("字体官网",(x,y)->{
                 String url=name.toLowerCase(Locale.ROOT).contains("alibaba")||name.toLowerCase(Locale.ROOT).contains("puhui")?
                     OnlineFontSource.ALIBABA:OnlineFontSource.NOTO;
-                try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException ex){pending.input.setError("没有可用浏览器");}
+                try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException ex){showInlineError(pending.input,pending.errorView,"没有可用浏览器");}
             });
         if(supported)b.setPositiveButton("下载推荐字体",(x,y)->downloadSimilar(pending,weight));
         b.show();
@@ -1398,7 +1430,8 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     private void downloadSimilar(PendingFontEdit pending,String weight){
         if(busy||activeFontDownload!=null||!pending.dialog.isShowing())return;
         final String value=TextBlockLayout.normalize(pending.input.getText().toString());
-        if(value.trim().isEmpty()||value.length()>1000){pending.input.setError("请输入 1–1000 个字符");return;}
+        if(value.trim().isEmpty()||value.length()>1000){showInlineError(pending.input,pending.errorView,"请输入 1–1000 个字符");return;}
+        clearInlineError(pending.input,pending.errorView);
         final OnlineFontSource.Download download=new OnlineFontSource.Download();
         activeFontDownload=download;
         final File cache=new File(getFilesDir(),"online-fonts-v115");
@@ -1420,7 +1453,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
                 .setPositiveButton("确认替换",(x,y)->submitDownloadedFont(pending,bytes,value,weight,cache)).show();
         },error->{
             activeFontDownload=null;progress.dismiss();
-            if(!download.cancelled&&pending.dialog.isShowing())pending.input.setError(error.getMessage()==null?"下载失败":error.getMessage());
+            if(!download.cancelled&&pending.dialog.isShowing())showInlineError(pending.input,pending.errorView,error.getMessage()==null?"下载失败":error.getMessage());
         });
     }
     private void submitDownloadedFont(PendingFontEdit pending,byte[] bytes,String value,String weight,File cache){
@@ -1436,7 +1469,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         error->{if(pending.dialog.isShowing()){
             lockOriginalDialog(pending.dialog,pending.input,pending.fontButton,false);
             new File(cache,"NotoSansSC-"+weight+".ttf").delete();
-            pending.input.setError(error.getMessage()==null?"推荐字体导入失败":error.getMessage());
+            showInlineError(pending.input,pending.errorView,error.getMessage()==null?"推荐字体导入失败":error.getMessage());
         }else showError(error);});
     }
     private void submitOriginalWithFont(PendingFontEdit pending,byte[] fontBytes,String value){
@@ -1453,14 +1486,14 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             },error->{
                 if(!pending.dialog.isShowing()){showError(error);return;}
                 lockOriginalDialog(pending.dialog,pending.input,pending.fontButton,false);
-                pending.input.setError(error.getMessage()==null?"字体导入失败":error.getMessage());
+                showInlineError(pending.input,pending.errorView,error.getMessage()==null?"字体导入失败":error.getMessage());
             });
     }
     private void submitOriginal(AlertDialog dialog,EditText input,PdfEditor.TextRun original,
-                                 TextView fontButton,String value){
+                                 TextView fontButton,TextView errorView,String value){
         if(busy||count==0||!editable)return;
         final int p=page,c=original.color;
-        input.setError(null);lockOriginalDialog(dialog,input,fontButton,true);
+        clearInlineError(input,errorView);lockOriginalDialog(dialog,input,fontButton,true);
         renderGate.invalidate();
         // Keep the dialog and typed text until the worker confirms the edit.
         // On a width error the user can shorten the text without typing it again.
@@ -1474,7 +1507,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
                 }
                 lockOriginalDialog(dialog,input,fontButton,false);
                 if(error instanceof IOException&&error.getMessage()!=null)
-                    input.setError(error.getMessage());
+                    showInlineError(input,errorView,error.getMessage());
                 else showError(error);
             });
     }

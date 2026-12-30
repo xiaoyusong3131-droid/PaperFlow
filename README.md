@@ -1,6 +1,6 @@
-# PaperFlow V1.17 · PDF 全能工作台（布局与稳定性复查版）
+# PaperFlow V1.18 · PDF 全能工作台（CI 与字体提示修复版）
 
-本版以 V1.16 完整工程为基础升级，版本号 1.17 / versionCode 18。
+本版以 V1.16 完整工程为基础升级，版本号 1.18 / versionCode 19。
 原有 PDF 编辑、CMYK、字体匹配及下载、图片手势、多页翻页等核心引擎文件保持不变。
 
 ## 本次修复
@@ -26,10 +26,10 @@
 目录，需将单独提供的 main.yml 放到仓库根目录的 `.github/workflows/main.yml`。
 不要只替换 YAML 而漏传新版源码和工具脚本，也不要同时保留旧版工作流重复触发。
 
-在 Actions 运行 `Build PaperFlow APK v1.17 (full verification)`。结果：
-- `PaperFlow-APK-v1.17`：编译及配置的 JVM、28 项 Android 设备测试全部通过后生成。
-- `PaperFlow-APK-v1.17-UNVERIFIED`：已编译，但不能视为经过设备验证；先行保存用于排错。
-- `PaperFlow-diagnostics-v1.17`：构建日志、测试 XML、模拟器日志和 APK SHA-256。
+在 Actions 运行 `Build PaperFlow APK v1.18 (full verification)`。结果：
+- `PaperFlow-APK-v1.18`：编译及配置的 JVM、28 项 Android 设备测试全部通过后生成。
+- `PaperFlow-APK-v1.18-UNVERIFIED`：已编译，但不能视为经过设备验证；先行保存用于排错。
+- `PaperFlow-diagnostics-v1.18`：构建日志、测试 XML、模拟器日志和 APK SHA-256。
 
 构建采用 JDK 17、Gradle 8.9、AGP 8.7.3、SDK/Build Tools 35，Android 8.0（API 26）以上为兼容目标。
 模拟器仍使用 API 35，数据分区缩至 2 GiB，并清理无关工具链、限定 Gradle worker 数量。
@@ -305,10 +305,10 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
    （Windows 使用 `gradlew.bat`）。
 
 6. 调试 APK 的预期路径：
-   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.17（versionCode 18）。
+   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.18（versionCode 19）。
    可通过 Android Studio Run 安装到连接的手机/模拟器，或手动安装调试 APK。
 
-也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.17 (full verification)**。
+也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.18 (full verification)**。
 工程内附 `.github/workflows/main.yml`，配置了 JDK、SDK、Gradle、单元测试和 APK 构建。
 该工作流需要提交到用户自己的 GitHub 仓库后运行；当前未能访问用户仓库，也未执行远程构建。
 

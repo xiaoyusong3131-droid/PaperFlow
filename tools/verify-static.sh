@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
 cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 src=app/src/main/java/com/paperflow/editor
-javac --release 17 -d "$tmp" tools/ParseSources.java
+javac --release 17 -encoding UTF-8 -d "$tmp" tools/ParseSources.java
 mapfile -t sources < <(find app/src -name '*.java' | sort)
 java -cp "$tmp" ParseSources "${sources[@]}"
 javac --release 17 -encoding UTF-8 -d "$tmp" "$src/PageMath.java" "$src/RenderGate.java" "$src/LayoutMode.java" "$src/ImageTransform.java" "$src/OriginalTextFit.java" "$src/TextBlockLayout.java" tools/RegressionChecks.java app/src/test/java/com/paperflow/editor/ImageTransformChecks.java app/src/test/java/com/paperflow/editor/OriginalTextFitChecks.java app/src/test/java/com/paperflow/editor/TextBlockLayoutChecks.java
