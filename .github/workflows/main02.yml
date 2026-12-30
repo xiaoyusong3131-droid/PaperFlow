@@ -1,4 +1,4 @@
-name: Build PaperFlow APK v1.17 (full verification)
+name: Build PaperFlow APK v1.18 (full verification)
 
 on:
   workflow_dispatch:
@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 75
     env:
       PAPERFLOW_DIAGNOSTICS: ${{ github.workspace }}/paperflow-ci-diagnostics
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
     steps:
       - name: Checkout source
         uses: actions/checkout@v7.0.1
@@ -97,7 +99,7 @@ jobs:
         id: candidate
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: PaperFlow-APK-v1.17-UNVERIFIED
+          name: PaperFlow-APK-v1.18-UNVERIFIED
           path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           compression-level: 0
@@ -152,7 +154,7 @@ jobs:
         if: ${{ success() && steps.device.outcome == 'success' }}
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: PaperFlow-APK-v1.17
+          name: PaperFlow-APK-v1.18
           path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           compression-level: 0
@@ -180,7 +182,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: PaperFlow-diagnostics-v1.17
+          name: PaperFlow-diagnostics-v1.18
           path: |
             ${{ github.workspace }}/paperflow-ci-diagnostics/
             ${{ steps.project.outputs.dir }}/app/build/reports/androidTests/
