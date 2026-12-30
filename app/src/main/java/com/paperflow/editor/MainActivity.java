@@ -21,7 +21,29 @@ import java.util.concurrent.*;
 public final class MainActivity extends Activity implements PdfCanvas.Listener {
     private static final int BG=0xfff5f7fb, PAPER=0xffffffff, INK=0xff17243a,
         MUTED=0xff64748b, BLUE=0xff2863e8, PALE=0xffe9f0ff, LINE=0xffe2e8f0;
-    private static final int OPEN=100,SAVE=101,IMAGE=102,FONT=103;
+    private static final int OPEN=100,SAVE=101,IMAGE=102,FONT=103,WORD=104,IMAGES_TO_PDF=105;
+    private final ExecutorService thumbnailWorker=Executors.newSingleThreadExecutor();
+    private ScrollView home;
+    private LinearLayout recentRows,homeBody,homeConversion,wordCard,imagesCard;
+    private boolean stackedHome,headerHorizontal,tightHeight;
+    private ListView imageList;
+    private BaseAdapter imageAdapter;
+    private TextView imageSettingsSummary,imageSettingsCompact;
+    private boolean imagePickerPending;
+    private ConversionSession activeConversion;
+    private TextView homeCancel,homeLocalBadge,imageHelp;
+    private TextView homePdf,homeWord,homeImages,homeResume,homeProgressText,homeClear;
+    private ProgressBar homeProgress;
+    private boolean homeVisible=true,convertedDocument=false;
+    private AlertDialog imageDialog;
+    private TextView imageCount;
+    private int imagePaper=0,imageDirection=0,imageQuality=1,imageMargin=0;
+    private boolean imageConverting=false;
+    private final ArrayList<ImageDraft> imageDrafts=new ArrayList<>();
+    private static final class ImageDraft {
+        final Uri uri;String name;int rotation;Bitmap thumb;boolean queued;
+        ImageDraft(Uri u,String n){uri=u;name=n;}
+    }
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final RenderGate renderGate=new RenderGate();
     private final EnumMap<PdfCanvas.Tool,TextView> toolButtons=new EnumMap<>(PdfCanvas.Tool.class);
@@ -146,13 +168,15 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         header.setPadding(dp(16),dp(12),dp(16),dp(12));
         top=row();
         mark=text("P",22,Color.WHITE,true);mark.setGravity(Gravity.CENTER);
-        mark.setBackground(rounded(BLUE,12,0));top.addView(mark,lp(dp(40),dp(40)));gap(top,10);
+        mark.setBackground(rounded(BLUE,12,0));mark.setText("‹");mark.setContentDescription("返回首页");
+        mark.setOnClickListener(v->showHome());top.addView(mark,lp(dp(40),dp(40)));gap(top,10);
         LinearLayout brand=column();
         TextView brandName=text("PaperFlow",18,INK,true);
         brandName.setSingleLine(true);
         brandName.setEllipsize(android.text.TextUtils.TruncateAt.END);
         brand.addView(brandName,lp(-1,-2));
-        brand.addView(text("PDF 工作台",11,MUTED,false),lp(-1,dp(16)));
+        brand.addView(text("‹ 首页 · PDF 工作台",11,MUTED,false),lp(-1,dp(16)));
+        brand.setContentDescription("返回 PaperFlow 首页");brand.setOnClickListener(v->showHome());
         top.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
         open=action("打开",PAPER,INK,LINE,this::choosePdf);top.addView(open,lp(-2,dp(44)));gap(top,8);
         save=action("导出 PDF",BLUE,Color.WHITE,0,this::chooseSave);top.addView(save,lp(-2,dp(44)));
@@ -256,6 +280,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         controls.addView(footerScroll,lp(-1,-2));
         workspace.addView(controls,lp(-1,-2));
         root.addView(workspace,new LinearLayout.LayoutParams(-1,0,1));
+        buildHome();
         reflowTools(4);
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->adaptLayout());
         root.post(()->{
@@ -302,14 +327,20 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             viewport.setLayoutParams(side?new LinearLayout.LayoutParams(0,-1,1):
                 new LinearLayout.LayoutParams(-1,0,1));
             controls.setLayoutParams(side?lp(dp(256),-1):lp(-1,-2));
-            footerScroll.setLayoutParams(side?new LinearLayout.LayoutParams(-1,0,1):lp(-1,-2));
-            header.setOrientation(side?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
-            top.setLayoutParams(side?new LinearLayout.LayoutParams(0,-2,1):lp(-1,-2));
-            LinearLayout.LayoutParams d=side?new LinearLayout.LayoutParams(0,-2,1):lp(-1,-2);
-            if(side)d.leftMargin=dp(16);
-            docrow.setLayoutParams(d);
-            docrow.setPadding(0,side?0:dp(8),0,0);
         }
+        boolean wideHeader=WorkbenchLayout.wideHeader(w,h);
+        if(wideHeader!=headerHorizontal){
+            headerHorizontal=wideHeader;
+            header.setOrientation(wideHeader?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+            top.setLayoutParams(wideHeader?new LinearLayout.LayoutParams(0,-2,1):lp(-1,-2));
+            LinearLayout.LayoutParams d=wideHeader?new LinearLayout.LayoutParams(0,-2,1):lp(-1,-2);
+            if(wideHeader)d.leftMargin=dp(16);
+            docrow.setLayoutParams(d);
+            docrow.setPadding(0,wideHeader?0:dp(8),0,0);
+        }
+        boolean veryShort=WorkbenchLayout.autoFold(w,h);
+        if(veryShort&&!tightHeight){toolsExpanded=false;}
+        tightHeight=veryShort;
         compact=small;
         header.setPadding(dp(12),dp(small?6:10),dp(12),dp(small?6:10));
         mark.setVisibility(w<350||side?View.GONE:View.VISIBLE);
@@ -317,6 +348,41 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         next.setText(small||side?"›":"下一页 ›");
         chipScroll.setVisibility(count>0&&toolsExpanded&&!small&&!side?View.VISIBLE:View.GONE);
         reflowTools(LayoutMode.toolColumns(w,h));
+        toolBody.setVisibility(toolsExpanded?View.VISIBLE:View.GONE);
+        updateFooterHeight();
+        toggleTools.setText(toolsExpanded?"收起 ▾":"工具 ▴");
+        adaptHome(w);
+        resizeImageList();
+    }
+    private void updateFooterHeight(){
+        if(footerScroll==null)return;
+        int target=sidePanel?0:(compact&&toolsExpanded?
+            dp(WorkbenchLayout.compactFooterHeight(lastLayoutH)):LinearLayout.LayoutParams.WRAP_CONTENT);
+        float weight=sidePanel?1f:0f;
+        LinearLayout.LayoutParams current=(LinearLayout.LayoutParams)footerScroll.getLayoutParams();
+        if(current.height!=target||current.weight!=weight)
+            footerScroll.setLayoutParams(new LinearLayout.LayoutParams(-1,target,weight));
+    }
+    private void adaptHome(int width){
+        if(homeBody==null||homeConversion==null)return;
+        int max=dp(WorkbenchLayout.homeWidth(width));
+        ScrollView.LayoutParams body=(ScrollView.LayoutParams)homeBody.getLayoutParams();
+        if(body.width!=max){body.width=max;body.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;homeBody.setLayoutParams(body);}
+        boolean stack=WorkbenchLayout.stackHome(width,getResources().getConfiguration().fontScale);
+        if(homeLocalBadge!=null)homeLocalBadge.setVisibility(stack?View.GONE:View.VISIBLE);
+        if(stack==stackedHome)return;
+        stackedHome=stack;
+        homeConversion.removeAllViews();
+        homeConversion.setOrientation(stack?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+        if(stack){
+            homeConversion.addView(wordCard,lp(-1,-2));
+            LinearLayout.LayoutParams second=lp(-1,-2);second.topMargin=dp(10);
+            homeConversion.addView(imagesCard,second);
+        }else{
+            homeConversion.addView(wordCard,new LinearLayout.LayoutParams(0,-2,1));
+            gap(homeConversion,10);
+            homeConversion.addView(imagesCard,new LinearLayout.LayoutParams(0,-2,1));
+        }
     }
     private void enabled(View v,boolean yes){v.setEnabled(yes);v.setAlpha(yes?1f:.42f);}
     private void refresh(){
@@ -336,6 +402,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         enabled(imageDelete,!busy&&selectedImageId!=null&&canvas.hasPage());
         imageEditButton.setText(imageMode?"图片编辑中":"选中图片 · 拖动编辑");
         toolBody.setVisibility(toolsExpanded?View.VISIBLE:View.GONE);
+        updateFooterHeight();
         toggleTools.setText(toolsExpanded?"收起 ▾":"工具 ▴");
         style.setText(tool==PdfCanvas.Tool.TEXT?"文字颜色":"颜色 / 线宽");
         style.setVisibility(tool==PdfCanvas.Tool.TEXT||
@@ -347,7 +414,12 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
             enabled(e.getValue(),count>0&&!busy&&(editable||e.getKey()==PdfCanvas.Tool.BROWSE));
         }
         canvas.setEnabled(!busy&&count>0);
-        empty.setVisibility(count==0&&!busy?View.VISIBLE:View.GONE);
+        empty.setVisibility(View.GONE);
+        if(count==0)homeVisible=true;
+        home.setVisibility(homeVisible?View.VISIBLE:View.GONE);
+        header.setVisibility(homeVisible?View.GONE:View.VISIBLE);
+        workspace.setVisibility(homeVisible?View.GONE:View.VISIBLE);
+        if(homeVisible)refreshHome();
         controls.setVisibility(count>0?View.VISIBLE:View.GONE);
         rebuildChips();
     }
@@ -373,7 +445,9 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         page=PageMath.index(s.page,s.count);count=s.count;editable=s.edit;hasUndo=s.undo;hasRedo=s.redo;
         if(!editable){releaseImage();selectedImageId=null;tool=PdfCanvas.Tool.BROWSE;canvas.setTool(tool);}
     }
-    private void setStatus(String s){status.setText(s);}
+    private void setStatus(String s){
+        status.setText(s);if(homeProgressText!=null&&busy)homeProgressText.setText(s);
+    }
     private String toolHelp(){
         switch(tool){
             case TEXT:return "轻点页面放置文字";
@@ -397,6 +471,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         if(busy)return;
         final int previousPage=page;
         busy=true;spinner.setVisibility(View.VISIBLE);setStatus(message);refresh();
+        if(homeVisible&&home!=null)home.post(()->home.scrollTo(0,0));
         worker.execute(()->{
             try{
                 T value=job.call();
@@ -410,7 +485,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
                     if(destroyed)return;
                     busy=false;spinner.setVisibility(View.GONE);
                     applyState(recovered);
-                    if(count==0){documentName="未打开文档";dirty=false;canvas.setPage(null,null);}
+                    if(count==0){documentName="未打开文档";dirty=false;convertedDocument=false;canvas.setPage(null,null);}
                     refresh();
                     setStatus(count==0?"请选择 PDF 文件":toolHelp());
                     if(count>0&&(!canvas.hasPage()||tool==PdfCanvas.Tool.IMAGE_EDIT))requestRender(false);
@@ -420,6 +495,7 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         });
     }
     private void showError(Throwable e){
+        if(destroyed||isFinishing())return;
         String m=e.getMessage();
         if(e instanceof OutOfMemoryError)m="文件或图片过大，请尝试较小的文件。";
         if(m==null||m.trim().isEmpty())m=e.getClass().getSimpleName();
@@ -489,11 +565,488 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     private LinearLayout dialogBox(){
         LinearLayout b=column();b.setPadding(dp(24),dp(8),dp(24),dp(8));return b;
     }
+
+    // V1.16: home and local conversion tools are separate from the original PDF workspace.
+    private void buildHome(){
+        home=new ScrollView(this);home.setFillViewport(true);home.setClipToPadding(false);
+        LinearLayout box=column();homeBody=box;box.setPadding(dp(20),dp(20),dp(20),dp(24));
+        LinearLayout brand=row();
+        TextView logo=text("P",24,Color.WHITE,true);logo.setGravity(Gravity.CENTER);
+        logo.setBackground(rounded(BLUE,14,0));brand.addView(logo,lp(dp(48),dp(48)));gap(brand,12);
+        LinearLayout label=column();
+        label.addView(text("PaperFlow",22,INK,true),lp(-1,-2));
+        label.addView(text("PDF 全能工作台",12,MUTED,false),lp(-1,-2));
+        brand.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+        TextView local=text("本地处理",11,0xff08795d,true);homeLocalBadge=local;local.setGravity(Gravity.CENTER);
+        local.setBackground(rounded(0xffe2f5ec,10,0));local.setPadding(dp(10),0,dp(10),0);
+        brand.addView(local,lp(-2,dp(32)));
+        box.addView(brand,lp(-1,-2));
+        homeHeading(box,"让每一页，都可编辑",23,INK,22);
+        homeHeading(box,"打开、转换与整理你的文档。",13,MUTED,7);
+        LinearLayout hero=column();hero.setPadding(dp(18),dp(18),dp(18),dp(18));
+        hero.setBackground(rounded(BLUE,20,0));
+        TextView icon=text("PDF",19,BLUE,true);icon.setGravity(Gravity.CENTER);
+        icon.setBackground(rounded(Color.WHITE,12,0));hero.addView(icon,lp(dp(62),dp(48)));
+        homeHeading(hero,"打开并编辑 PDF",20,Color.WHITE,14);
+        homeHeading(hero,"原文、图片、标记和页面管理",13,0xffdce8ff,8);
+        homePdf=action("选择 PDF 文件  ›",Color.WHITE,BLUE,0,this::choosePdf);
+        homePdf.setMinHeight(dp(48));
+        LinearLayout.LayoutParams hp=lp(-1,-2);hp.topMargin=dp(18);hero.addView(homePdf,hp);homePdf.setContentDescription("选择 PDF 文件");
+        LinearLayout.LayoutParams heroParams=lp(-1,-2);heroParams.topMargin=dp(18);box.addView(hero,heroParams);
+        homeResume=action("继续编辑当前文档",PALE,BLUE,0,()->{
+            if(busy||count==0)return;
+            homeVisible=false;refresh();if(!canvas.hasPage())requestRender(false);
+        });
+        homeResume.setMaxLines(2);homeResume.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams resume=lp(-1,-2);resume.topMargin=dp(10);box.addView(homeResume,resume);
+        homeHeading(box,"文件转换",17,INK,24);
+        LinearLayout conversion=row();homeConversion=conversion;conversion.setGravity(Gravity.TOP);
+        wordCard=conversionCard("W","Word 转 PDF","DOCX · 离线文档转换",0xffe8efff,BLUE);
+        homeWord=action("选择 Word",PALE,BLUE,0,this::chooseWord);
+        wordCard.addView(homeWord,lp(-1,-2));
+        imagesCard=conversionCard("▧","图片转 PDF","多张图片 · 合并分页",0xffe1f5ea,0xff148360);
+        homeImages=action("选择图片",0xffe1f5ea,0xff08795d,0,()->{
+            if(busy)return;confirmReplace(()->{imageDrafts.clear();chooseConversionImages();});
+        });
+        imagesCard.addView(homeImages,lp(-1,-2));
+        conversion.addView(wordCard,new LinearLayout.LayoutParams(0,-2,1));gap(conversion,10);
+        conversion.addView(imagesCard,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams cv=lp(-1,-2);cv.topMargin=dp(12);box.addView(conversion,cv);
+        LinearLayout progressRow=row();progressRow.setPadding(0,dp(12),0,0);
+        homeProgress=new ProgressBar(this);homeProgress.setIndeterminateTintList(ColorStateList.valueOf(BLUE));
+        progressRow.addView(homeProgress,lp(dp(25),dp(25)));gap(progressRow,10);
+        homeProgressText=text("",13,MUTED,false);homeProgressText.setMaxLines(3);
+        progressRow.addView(homeProgressText,new LinearLayout.LayoutParams(0,-2,1));
+        homeCancel=action("取消",PAPER,BLUE,LINE,this::cancelConversion);
+        progressRow.addView(homeCancel,lp(-2,dp(44)));
+        box.addView(progressRow,3,lp(-1,-2));progressRow.setVisibility(View.GONE);
+        LinearLayout recentHead=row();recentHead.setPadding(0,dp(22),0,dp(6));
+        recentHead.addView(text("最近使用",17,INK,true),new LinearLayout.LayoutParams(0,-2,1));
+        homeClear=action("清空",BG,MUTED,0,this::clearRecent);recentHead.addView(homeClear,lp(-2,dp(44)));
+        box.addView(recentHead,lp(-1,-2));
+        recentRows=column();recentRows.setBackground(rounded(PAPER,16,LINE));box.addView(recentRows,lp(-1,-2));
+        homeHeading(box,"PaperFlow  1.17  ·  文件内容不上传",11,MUTED,20);
+        home.addView(box,new ScrollView.LayoutParams(-1,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL));
+        root.addView(home,new LinearLayout.LayoutParams(-1,0,1));
+    }
+    private void homeHeading(LinearLayout box,String s,int size,int color,int top){
+        TextView t=text(s,size,color,size>=17);t.setLineSpacing(dp(3),1);
+        LinearLayout.LayoutParams p=lp(-1,-2);p.topMargin=dp(top);box.addView(t,p);
+    }
+    private LinearLayout conversionCard(String icon,String title,String desc,int tint,int fg){
+        LinearLayout card=column();card.setPadding(dp(12),dp(14),dp(12),dp(12));
+        card.setBackground(rounded(PAPER,16,LINE));
+        TextView mark=text(icon,23,fg,true);mark.setGravity(Gravity.CENTER);
+        mark.setBackground(rounded(tint,12,0));card.addView(mark,lp(dp(46),dp(46)));
+        homeHeading(card,title,16,INK,11);
+        TextView detail=text(desc,11,MUTED,false);detail.setGravity(Gravity.TOP);detail.setMinHeight(dp(42));
+        LinearLayout.LayoutParams p=lp(-1,-2);p.topMargin=dp(7);card.addView(detail,p);
+        return card;
+    }
+    private void showHome(){
+        if(busy||destroyed)return;
+        renderGate.invalidate();
+        if(tool==PdfCanvas.Tool.IMAGE_EDIT){
+            selectedImageId=null;tool=PdfCanvas.Tool.BROWSE;canvas.setTool(tool);canvas.setPage(null,null,false);
+        }
+        homeVisible=true;refresh();
+    }
+    private void refreshHome(){
+        if(home==null)return;
+        enabled(homePdf,!busy);enabled(homeWord,!busy);enabled(homeImages,!busy);
+        enabled(homeResume,!busy&&count>0);enabled(homeClear,!busy);
+        homeResume.setVisibility(count>0?View.VISIBLE:View.GONE);
+        homeResume.setText("继续编辑 · "+documentName+(dirty?"（未导出）":""));
+        ((View)homeProgress.getParent()).setVisibility(busy?View.VISIBLE:View.GONE);
+        homeCancel.setVisibility(activeConversion!=null&&busy?View.VISIBLE:View.GONE);
+        enabled(homeCancel,activeConversion!=null&&!activeConversion.isCancelled());
+        if(busy)homeProgressText.setText(status.getText());
+        rebuildRecent();
+    }
+    private void confirmReplace(Runnable next){
+        if(busy||destroyed)return;
+        if(dirty)new AlertDialog.Builder(this).setTitle("打开新文档？")
+            .setMessage("当前文档还未导出。成功转换新文档后，当前修改将被替换。")
+            .setNegativeButton("取消",null).setPositiveButton("继续",(d,w)->next.run()).show();
+        else next.run();
+    }
+    private void openPdfUri(Uri uri,int flags){
+        if(busy||destroyed)return;
+        renderGate.invalidate();
+        task("正在打开 PDF…",()->{
+            String n=name(uri);
+            try(InputStream in=getContentResolver().openInputStream(uri)){
+                if(in==null)throw new IOException("无法读取文件");
+                editor.open(in);return new ConversionResult(new State(editor,0),n,"");
+            }
+        },result->{
+            releaseImage();selectedImageId=null;applyState(result.state);documentName=result.name;dirty=false;
+            convertedDocument=false;homeVisible=false;tool=PdfCanvas.Tool.BROWSE;
+            rememberRecent(uri,result.name,flags);refresh();requestRender();
+        });
+    }
+    private org.json.JSONArray recents(){
+        try{return new org.json.JSONArray(getSharedPreferences("paperflow_home",MODE_PRIVATE).getString("recent","[]"));}
+        catch(org.json.JSONException e){return new org.json.JSONArray();}
+    }
+    private void rememberRecent(Uri uri,String n,int flags){
+        if(uri==null)return;
+        // A recent entry is useful after app restart only if its read permission persists.
+        if((flags&Intent.FLAG_GRANT_READ_URI_PERMISSION)!=0){
+            try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}
+            catch(SecurityException|IllegalArgumentException ignored){}
+        }
+        boolean retained=false;
+        try{
+            for(UriPermission p:getContentResolver().getPersistedUriPermissions()){
+                if(uri.equals(p.getUri())&&p.isReadPermission()){retained=true;break;}
+            }
+        }catch(RuntimeException ignored){return;}
+        if(!retained)return;
+        try{
+            org.json.JSONArray previous=recents(),next=new org.json.JSONArray();
+            org.json.JSONObject first=new org.json.JSONObject();first.put("uri",uri.toString());first.put("name",n);
+            next.put(first);
+            for(int i=0;i<previous.length();i++){
+                org.json.JSONObject e=previous.optJSONObject(i);
+                if(e==null||uri.toString().equals(e.optString("uri")))continue;
+                if(next.length()<8)next.put(e);else releaseRecentGrant(e.optString("uri"));
+            }
+            getSharedPreferences("paperflow_home",MODE_PRIVATE).edit().putString("recent",next.toString()).apply();
+        }catch(org.json.JSONException ignored){}
+    }
+    private void releaseRecentGrant(String value){
+        try{getContentResolver().releasePersistableUriPermission(Uri.parse(value),Intent.FLAG_GRANT_READ_URI_PERMISSION);}
+        catch(SecurityException|IllegalArgumentException ignored){}
+    }
+    private void clearRecent(){
+        if(busy)return;
+        org.json.JSONArray a=recents();
+        for(int i=0;i<a.length();i++){
+            org.json.JSONObject e=a.optJSONObject(i);if(e!=null)releaseRecentGrant(e.optString("uri"));
+        }
+        getSharedPreferences("paperflow_home",MODE_PRIVATE).edit().remove("recent").apply();rebuildRecent();
+    }
+    private void rebuildRecent(){
+        recentRows.removeAllViews();
+        org.json.JSONArray a=recents();
+        if(a.length()==0){
+            TextView empty=text("打开或保存的 PDF 会显示在这里。",12,MUTED,false);
+            empty.setPadding(dp(14),dp(18),dp(14),dp(18));recentRows.addView(empty,lp(-1,-2));
+            return;
+        }
+        for(int i=0;i<a.length();i++){
+            org.json.JSONObject e=a.optJSONObject(i);if(e==null)continue;
+            String n=e.optString("name","PDF 文档"),value=e.optString("uri");
+            if(value.isEmpty())continue;
+            Uri uri=Uri.parse(value);
+            LinearLayout entry=row();entry.setPadding(dp(12),dp(8),dp(12),dp(8));
+            entry.setBackground(ripple(PAPER,12,0));
+            TextView pdf=text("PDF",12,0xffb74747,true);pdf.setGravity(Gravity.CENTER);
+            pdf.setBackground(rounded(0xffffeded,9,0));entry.addView(pdf,lp(dp(46),dp(44)));gap(entry,10);
+            LinearLayout info=column();TextView name=text(n,13,INK,true);
+            name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            info.addView(name,lp(-1,-2));info.addView(text("本地 PDF",11,MUTED,false),lp(-1,-2));
+            entry.addView(info,new LinearLayout.LayoutParams(0,-2,1));entry.addView(text("›",22,MUTED,true),lp(dp(18),dp(40)));
+            entry.setOnClickListener(v->confirmReplace(()->openPdfUri(uri,0)));
+            enabled(entry,!busy);recentRows.addView(entry,lp(-1,-2));
+            if(i+1<a.length())divider(recentRows);
+        }
+    }
+    private void chooseWord(){
+        confirmReplace(()->{
+            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");
+            i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/msword"});
+            i.addCategory(Intent.CATEGORY_OPENABLE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try{startActivityForResult(i,WORD);}
+            catch(ActivityNotFoundException|SecurityException e){showError(new IOException("设备上没有可用的 Word 文件选择器",e));}
+        });
+    }
+    private static String convertedName(String name){
+        String n=name.replaceFirst("(?i)\\.(docx?|pdf)$","").trim();
+        return (n.isEmpty()?"文档":n)+".pdf";
+    }
+    private static final class ConversionResult {
+        final State state;final String name,warning;
+        ConversionResult(State s,String n,String w){state=s;name=n;warning=w;}
+    }
+    private void cancelConversion(){
+        ConversionSession session=activeConversion;
+        if(session==null||!busy)return;
+        if(session.cancel()){
+            enabled(homeCancel,false);setStatus("正在取消，保留原文档…");
+        }else{
+            enabled(homeCancel,false);setStatus("正在打开生成的 PDF…");
+        }
+    }
+    private void convertWord(Uri uri){
+        if(busy||destroyed)return;
+        renderGate.invalidate();
+        final ConversionSession session=new ConversionSession();activeConversion=session;
+        task("正在将 Word 转为 PDF…",()->{
+            String n=name(uri);session.check();
+            if(n.toLowerCase(Locale.ROOT).endsWith(".doc"))
+                throw new IOException("暂不支持旧版 .doc 二进制格式。请用 Word 或 WPS 另存为 .docx 后再转换。");
+            File docx=File.createTempFile("paperflow-word-",".docx",getCacheDir());
+            File pdf=null;
+            try{
+                pdf=File.createTempFile("paperflow-converted-",".pdf",getCacheDir());
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    if(in==null)throw new IOException("无法读取 Word 文件");DocxPackage.copy(in,docx,session);
+                }
+                DocxPdfConverter.Result result=DocxPdfConverter.convert(docx,pdf,session);
+                session.beginCommit();
+                try(InputStream in=new FileInputStream(pdf)){editor.open(in);}
+                return new ConversionResult(new State(editor,0),convertedName(n),result.warning);
+            }finally{docx.delete();if(pdf!=null)pdf.delete();}
+        },result->{
+            activeConversion=null;
+            finishConversion(result.state,result.name);
+            if(!result.warning.isEmpty())new AlertDialog.Builder(this).setTitle("Word 转换完成")
+                .setMessage("请核对排版后点击「导出 PDF」保存。\n\n"+result.warning)
+                .setPositiveButton("查看 PDF",null).show();
+        },error->{
+            activeConversion=null;refresh();
+            if(session.isCancelled())Toast.makeText(this,"已取消转换，原文档未修改",Toast.LENGTH_SHORT).show();
+            else showError(error);
+        });
+    }
+    private void finishConversion(State s,String n){
+        releaseImage();selectedImageId=null;applyState(s);documentName=n;dirty=true;
+        convertedDocument=true;homeVisible=false;tool=PdfCanvas.Tool.BROWSE;
+        refresh();requestRender();
+        Toast.makeText(this,"已生成 "+count+" 页 PDF，点击导出保存",Toast.LENGTH_LONG).show();
+    }
+    private void chooseConversionImages(){
+        if(busy||destroyed||imagePickerPending)return;
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{imagePickerPending=true;startActivityForResult(i,IMAGES_TO_PDF);}
+        catch(ActivityNotFoundException|SecurityException e){imagePickerPending=false;showError(new IOException("设备上没有可用的图片文件选择器",e));}
+    }
+    private void receiveImages(Intent data){
+        ArrayList<Uri> incoming=new ArrayList<>();
+        ClipData clip=data.getClipData();
+        if(clip!=null)for(int i=0;i<clip.getItemCount();i++){
+            Uri u=clip.getItemAt(i).getUri();if(u!=null)incoming.add(u);
+        }
+        else if(data.getData()!=null)incoming.add(data.getData());
+        int accepted=0;
+        for(Uri u:incoming){
+            if(imageDrafts.size()>=ImagePdfConverter.MAX_IMAGES)break;
+            imageDrafts.add(new ImageDraft(u,"图片"));accepted++;
+        }
+        if(accepted<incoming.size())
+            Toast.makeText(this,"单次最多 "+ImagePdfConverter.MAX_IMAGES+" 张图片，超出部分未添加",Toast.LENGTH_LONG).show();
+        if(incoming.isEmpty())return;
+        if(imageDialog==null)showImageOptions();else refreshImageRows();
+    }
+    private static final String[] PAPER_CHOICES={"A4","A5","Letter","原图比例"};
+    private static final String[] DIRECTION_CHOICES={"自动","纵向","横向"};
+    private static final String[] QUALITY_CHOICES={"压缩","高清","无损（限尺寸）"};
+    private static final String[] MARGIN_CHOICES={"无边距","窄边距","标准边距"};
+    private Spinner conversionChoice(LinearLayout box,String label,String[] values,int selected){
+        LinearLayout r=column();r.setPadding(0,dp(6),0,dp(6));
+        r.addView(text(label,13,INK,true),lp(-1,-2));
+        Spinner spinner=new Spinner(this);
+        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,values);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);spinner.setSelection(selected);spinner.setContentDescription(label);
+        r.addView(spinner,lp(-1,dp(48)));box.addView(r,lp(-1,-2));return spinner;
+    }
+    private String imageSummary(){
+        return PAPER_CHOICES[imagePaper]+" · "+DIRECTION_CHOICES[imageDirection]+" · "+
+            QUALITY_CHOICES[imageQuality]+" · "+MARGIN_CHOICES[imageMargin];
+    }
+    private void showImageSettings(){
+        if(imageDialog==null||busy)return;
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout box=column();box.setPadding(dp(20),dp(4),dp(20),dp(12));
+        Spinner paper=conversionChoice(box,"页面尺寸",PAPER_CHOICES,imagePaper);
+        Spinner direction=conversionChoice(box,"页面方向",DIRECTION_CHOICES,imageDirection);
+        Spinner quality=conversionChoice(box,"图片质量",QUALITY_CHOICES,imageQuality);
+        Spinner margin=conversionChoice(box,"页面边距",MARGIN_CHOICES,imageMargin);
+        homeHeading(box,"每张图片占一页、等比居中。超大图片会按安全像素上限缩小。无损档不会再次 JPEG 压缩，但不保证保留全部原始像素。",12,MUTED,6);
+        scroll.addView(box,new ScrollView.LayoutParams(-1,-2));
+        new AlertDialog.Builder(this).setTitle("PDF 转换设置").setView(scroll)
+            .setNegativeButton("取消",null).setPositiveButton("应用",(d,w)->{
+                imagePaper=paper.getSelectedItemPosition();imageDirection=direction.getSelectedItemPosition();
+                imageQuality=quality.getSelectedItemPosition();imageMargin=margin.getSelectedItemPosition();
+                if(imageSettingsSummary!=null)imageSettingsSummary.setText(imageSummary());
+            }).show();
+    }
+    private void resizeImageList(){
+        if(imageList==null)return;
+        int height=lastLayoutH>0?lastLayoutH:getResources().getConfiguration().screenHeightDp;
+        boolean shortScreen=height<400;
+        if(imageSettingsSummary!=null)imageSettingsSummary.setVisibility(shortScreen?View.GONE:View.VISIBLE);
+        if(imageSettingsCompact!=null)imageSettingsCompact.setVisibility(shortScreen?View.VISIBLE:View.GONE);
+        if(imageHelp!=null)imageHelp.setVisibility(shortScreen?View.GONE:View.VISIBLE);
+        int desired=dp(WorkbenchLayout.imageListHeight(height));
+        ViewGroup.LayoutParams p=imageList.getLayoutParams();
+        if(p!=null&&p.height!=desired){p.height=desired;imageList.setLayoutParams(p);}
+    }
+    private void showImageOptions(){
+        if(imageDialog!=null||imageDrafts.isEmpty()||destroyed||isFinishing())return;
+        LinearLayout box=column();box.setPadding(dp(16),dp(4),dp(16),dp(8));
+        LinearLayout head=row();
+        imageCount=text("",13,INK,true);head.addView(imageCount,new LinearLayout.LayoutParams(0,-2,1));
+        TextView add=action("＋ 添加",PALE,BLUE,0,this::chooseConversionImages);
+        head.addView(add,lp(-2,dp(44)));gap(head,5);
+        imageSettingsCompact=action("设置",BG,BLUE,LINE,this::showImageSettings);
+        head.addView(imageSettingsCompact,lp(-2,dp(44)));box.addView(head,lp(-1,-2));
+        imageSettingsSummary=action(imageSummary(),BG,BLUE,LINE,this::showImageSettings);
+        imageSettingsSummary.setContentDescription("打开 PDF 转换设置");
+        imageSettingsSummary.setMaxLines(3);
+        LinearLayout.LayoutParams settings=lp(-1,-2);settings.topMargin=dp(6);
+        box.addView(imageSettingsSummary,settings);
+        imageHelp=text("点击设置调整尺寸及画质；长按图片拖动，或用箭头排序。",11,MUTED,false);
+        LinearLayout.LayoutParams helpParams=lp(-1,-2);helpParams.topMargin=dp(5);box.addView(imageHelp,helpParams);
+        imageList=new ListView(this);imageList.setDividerHeight(dp(1));
+        imageList.setCacheColorHint(Color.TRANSPARENT);
+        imageAdapter=new BaseAdapter(){
+            @Override public int getCount(){return imageDrafts.size();}
+            @Override public Object getItem(int position){return imageDrafts.get(position);}
+            @Override public long getItemId(int position){return position;}
+            @Override public boolean areAllItemsEnabled(){return false;}
+            @Override public boolean isEnabled(int position){return true;}
+            @Override public View getView(int position,View old,ViewGroup parent){
+                // Only create views for visible rows; no 200-item view hierarchy.
+                return buildImageRow(imageDrafts.get(position),position);
+            }
+        };
+        imageList.setItemsCanFocus(true);imageList.setAdapter(imageAdapter);
+        LinearLayout.LayoutParams listParams=lp(-1,dp(220));listParams.topMargin=dp(6);
+        box.addView(imageList,listParams);resizeImageList();
+        AlertDialog dialog=new AlertDialog.Builder(this).setView(box)
+            .setNegativeButton("取消",null).setPositiveButton("生成 PDF",null).create();
+        imageDialog=dialog;dialog.setCanceledOnTouchOutside(false);
+        dialog.setOnDismissListener(d->{
+            if(imageDialog==dialog){
+                imageDialog=null;imageList=null;imageAdapter=null;imageCount=null;imageSettingsSummary=null;imageSettingsCompact=null;imageHelp=null;
+                if(!imageConverting)imageDrafts.clear();
+            }
+        });
+        dialog.setOnShowListener(d->{
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->startImageConversion());
+            refreshImageRows();
+        });
+        dialog.show();
+    }
+    private void moveImage(ImageDraft item,int target){
+        int from=imageDrafts.indexOf(item);
+        if(from<0||target<0||target>=imageDrafts.size()||from==target)return;
+        imageDrafts.remove(from);imageDrafts.add(target,item);refreshImageRows();
+        if(imageList!=null)imageList.smoothScrollToPosition(target);
+    }
+    private void refreshImageRows(){
+        if(imageList==null||imageDialog==null)return;
+        imageCount.setText("图片转 PDF\n已选择 "+imageDrafts.size()+" 张");
+        TextView positive=imageDialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if(positive!=null){positive.setEnabled(!imageDrafts.isEmpty());positive.setText("生成 PDF（"+imageDrafts.size()+"）");}
+        imageAdapter.notifyDataSetChanged();
+    }
+    private View buildImageRow(ImageDraft item,int index){
+        LinearLayout card=column();card.setPadding(dp(6),dp(6),dp(6),dp(4));
+        card.setBackground(rounded(index%2==0?BG:PAPER,8,0));
+        LinearLayout r=row();
+        ImageView thumbnail=new ImageView(this);thumbnail.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        thumbnail.setBackground(rounded(0xffe1e8f3,8,0));thumbnail.setRotation(item.rotation);
+        thumbnail.setContentDescription("长按拖动第 "+(index+1)+" 张图片");
+        if(item.thumb!=null)thumbnail.setImageBitmap(item.thumb);
+        r.addView(thumbnail,lp(dp(48),dp(48)));gap(r,8);
+        TextView title=text((index+1)+". "+item.name+"\n"+item.rotation+"°",12,INK,false);
+        title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        r.addView(title,new LinearLayout.LayoutParams(0,-2,1));card.addView(r,lp(-1,-2));
+        LinearLayout actions=row();
+        TextView up=smallImageAction("↑","上移",()->moveImage(item,imageDrafts.indexOf(item)-1));
+        TextView down=smallImageAction("↓","下移",()->moveImage(item,imageDrafts.indexOf(item)+1));
+        TextView rotate=smallImageAction("↻","旋转 90 度",()->{item.rotation=(item.rotation+90)%360;refreshImageRows();});
+        TextView remove=smallImageAction("×","移除",()->{imageDrafts.remove(item);refreshImageRows();});
+        for(TextView button:new TextView[]{up,down,rotate,remove}){
+            LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(0,dp(48),1);ap.setMargins(dp(2),dp(2),dp(2),0);
+            actions.addView(button,ap);
+        }
+        card.addView(actions,lp(-1,-2));
+        enabled(up,index>0);enabled(down,index+1<imageDrafts.size());
+        View.OnLongClickListener drag=v->card.startDragAndDrop(ClipData.newPlainText("image",""),
+            new View.DragShadowBuilder(card),item,0);
+        thumbnail.setOnLongClickListener(drag);title.setOnLongClickListener(drag);
+        card.setOnDragListener((v,event)->{
+            Object state=event.getLocalState();
+            if(!(state instanceof ImageDraft)||!imageDrafts.contains(state))return false;
+            if(event.getAction()==DragEvent.ACTION_DRAG_ENTERED)v.setBackground(rounded(PALE,8,BLUE));
+            else if(event.getAction()==DragEvent.ACTION_DRAG_EXITED||event.getAction()==DragEvent.ACTION_DRAG_ENDED)
+                v.setBackground(rounded(BG,8,0));
+            else if(event.getAction()==DragEvent.ACTION_DROP){
+                int target=imageDrafts.indexOf(item);ImageDraft from=(ImageDraft)state;
+                v.post(()->moveImage(from,target));return true;
+            }
+            return true;
+        });
+        if(!item.queued&&!destroyed){
+            item.queued=true;
+            thumbnailWorker.execute(()->{
+                Bitmap thumb=null;
+                String displayName=name(item.uri);
+                try{thumb=ImagePdfConverter.decode(()->getContentResolver().openInputStream(item.uri),128,16384,0);}
+                catch(Exception|OutOfMemoryError ignored){}
+                final Bitmap result=thumb;final String loadedName=displayName;
+                runOnUiThread(()->{
+                    if(destroyed||!imageDrafts.contains(item)){if(result!=null)result.recycle();return;}
+                    item.thumb=result;
+                    if(!"document.pdf".equals(loadedName))item.name=loadedName;
+                    if(imageAdapter!=null)imageAdapter.notifyDataSetChanged();
+                });
+            });
+        }
+        return card;
+    }
+    private TextView smallImageAction(String icon,String desc,Runnable callback){
+        TextView t=action(icon,PAPER,BLUE,LINE,callback);t.setPadding(0,0,0,0);
+        t.setTextSize(17);t.setContentDescription(desc);return t;
+    }
+    private void startImageConversion(){
+        if(busy||imageDialog==null||imageDrafts.isEmpty())return;
+        float margin=imageMargin==1?12:imageMargin==2?30:0;
+        ImagePdfConverter.Options options=new ImagePdfConverter.Options(imagePaper,imageDirection,imageQuality,margin);
+        List<ImagePdfConverter.Item> items=new ArrayList<>();
+        for(ImageDraft item:imageDrafts)items.add(new ImagePdfConverter.Item(item.uri,item.rotation));
+        imageConverting=true;
+        AlertDialog closing=imageDialog;
+        imageDialog=null;imageList=null;imageAdapter=null;imageCount=null;imageSettingsSummary=null;imageSettingsCompact=null;imageHelp=null;
+        closing.dismiss();renderGate.invalidate();
+        final ConversionSession session=new ConversionSession();activeConversion=session;
+        task("正在生成图片 PDF…",()->{
+            File pdf=File.createTempFile("paperflow-images-",".pdf",getCacheDir());
+            try{
+                ImagePdfConverter.convert(getContentResolver(),items,options,pdf,getCacheDir(),(done,total)->
+                    runOnUiThread(()->{if(!destroyed&&busy&&!session.isCancelled())setStatus("正在生成第 "+done+" / "+total+" 页…");}),session);
+                session.beginCommit();
+                try(InputStream in=new FileInputStream(pdf)){editor.open(in);}
+                return new State(editor,0);
+            }finally{pdf.delete();}
+        },s->{
+            activeConversion=null;imageConverting=false;imageDrafts.clear();
+            String stamp=new java.text.SimpleDateFormat("yyyyMMdd_HHmm",Locale.ROOT).format(new Date());
+            finishConversion(s,"图片_"+stamp+".pdf");
+        },e->{
+            activeConversion=null;imageConverting=false;refresh();showImageOptions();
+            if(session.isCancelled())Toast.makeText(this,"已取消，已保留图片顺序和设置",Toast.LENGTH_SHORT).show();
+            else showError(e);
+        });
+    }
+
     private void choosePdf(){
         if(busy||destroyed)return;
         Runnable picker=()->{
             Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("application/pdf");
-            i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,OPEN);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            try{startActivityForResult(i,OPEN);}
+            catch(ActivityNotFoundException|SecurityException e){showError(new IOException("设备上没有可用的 PDF 文件选择器",e));}
         };
         if(dirty)new AlertDialog.Builder(this).setTitle("打开新文件？")
             .setMessage("当前修改尚未导出。继续打开会丢弃这些修改。")
@@ -504,8 +1057,10 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         if(count==0||busy)return;
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("application/pdf");
         i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.putExtra(Intent.EXTRA_TITLE,documentName.replaceFirst("(?i)\\.pdf$","")+"_edited.pdf");
-        startActivityForResult(i,SAVE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        i.putExtra(Intent.EXTRA_TITLE,convertedDocument?documentName:documentName.replaceFirst("(?i)\\.pdf$","")+"_edited.pdf");
+        try{startActivityForResult(i,SAVE);}
+        catch(ActivityNotFoundException|SecurityException e){showError(new IOException("设备上没有可用的保存文件选择器",e));}
     }
     private String name(Uri uri){
         try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
@@ -515,24 +1070,23 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==IMAGES_TO_PDF){
+            imagePickerPending=false;
+            if(result==RESULT_OK&&data!=null)receiveImages(data);
+            return;
+        }
         if(request==FONT&&result!=RESULT_OK){pendingFontEdit=null;return;}
         if(result!=RESULT_OK||data==null||data.getData()==null){
             if(request==FONT)pendingFontEdit=null;
             return;
         }
         Uri uri=data.getData();
+        final int flags=data.getFlags();
+        if(request==WORD){
+            convertWord(uri);return;
+        }
         if(request==OPEN){
-            final String n=name(uri);
-            renderGate.invalidate();
-            task("正在打开 PDF…",()->{
-                try(InputStream in=getContentResolver().openInputStream(uri)){
-                    if(in==null)throw new IOException("无法读取文件");
-                    editor.open(in);return new State(editor,0);
-                }
-            },s->{
-                releaseImage();selectedImageId=null;applyState(s);documentName=n;dirty=false;
-                tool=PdfCanvas.Tool.BROWSE;refresh();requestRender();
-            });
+            openPdfUri(uri,flags);
         }else if(request==SAVE){
             task("正在导出 PDF…",()->{
                 File f=editor.exportTemp();
@@ -543,7 +1097,8 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
                     while((read=in.read(buffer))!=-1)out.write(buffer,0,read);
                     out.flush();return true;
                 }finally{f.delete();}
-            },ok->{dirty=false;setStatus("已导出 PDF 副本");Toast.makeText(this,"PDF 已保存",Toast.LENGTH_LONG).show();});
+            },ok->{dirty=false;convertedDocument=false;rememberRecent(uri,name(uri),flags);
+                setStatus("已导出 PDF 副本");Toast.makeText(this,"PDF 已保存",Toast.LENGTH_LONG).show();});
         }else if(request==FONT){
             PendingFontEdit pending=pendingFontEdit;pendingFontEdit=null;
             if(pending==null||!pending.dialog.isShowing())return;
@@ -993,14 +1548,19 @@ public final class MainActivity extends Activity implements PdfCanvas.Listener {
         });
     }
     @Override public void onBackPressed(){
-        if(busy){Toast.makeText(this,"请等待当前操作完成",Toast.LENGTH_SHORT).show();return;}
-        if(tool==PdfCanvas.Tool.IMAGE_EDIT){finishImageEditing();return;}
-        if(dirty)new AlertDialog.Builder(this).setTitle("退出编辑？").setMessage("尚未导出修改。")
-            .setNegativeButton("继续编辑",null).setPositiveButton("退出",(d,w)->finish()).show();
+        if(busy){
+            if(activeConversion!=null)cancelConversion();
+            else Toast.makeText(this,"请等待当前操作完成",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if(!homeVisible&&tool==PdfCanvas.Tool.IMAGE_EDIT){finishImageEditing();return;}
+        if(!homeVisible&&count>0){showHome();return;}
+        if(dirty)new AlertDialog.Builder(this).setTitle("退出 PaperFlow？").setMessage("当前文档尚未导出。")
+            .setNegativeButton("继续使用",null).setPositiveButton("退出",(d,w)->finish()).show();
         else super.onBackPressed();
     }
     @Override protected void onDestroy(){
-        destroyed=true;if(activeFontDownload!=null)activeFontDownload.cancel();renderGate.invalidate();releaseImage();
+        destroyed=true;if(activeConversion!=null)activeConversion.cancel();thumbnailWorker.shutdownNow();imageDrafts.clear();if(imageDialog!=null)imageDialog.dismiss();if(activeFontDownload!=null)activeFontDownload.cancel();renderGate.invalidate();releaseImage();
         if(canvas!=null)canvas.setPage(null,null);
         if(editor!=null)worker.execute(()->{try{editor.close();}catch(IOException ignored){}});
         worker.shutdown();

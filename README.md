@@ -1,4 +1,102 @@
-# PaperFlow 1.15 · PDF 编辑器（Android 原生工程）
+# PaperFlow V1.17 · PDF 全能工作台（布局与稳定性复查版）
+
+本版以 V1.16 完整工程为基础升级，版本号 1.17 / versionCode 18。
+原有 PDF 编辑、CMYK、字体匹配及下载、图片手势、多页翻页等核心引擎文件保持不变。
+
+## 本次修复
+
+- 首页在窄屏和大系统字体下切换为纵向转换卡片；宽屏内容居中并限制最大宽度。
+  矮窗口自动折叠编辑工具，限制工具区高度，横屏编辑页导航仍可用。
+- 图片转 PDF 改用按需加载的单层列表；支持继续添加、删除、长按拖动、箭头排序和旋转。
+  每个图片操作按钮独立排列，尺寸、方向、质量和边距设置使用单独的弹窗。
+  矮窗口使用简洁设置入口，避免多层滚动挤压。
+- DOCX 和图片转换支持协作式取消。取消或失败不会提交替换当前 PDF；
+  图片列表、排序和设置在转换取消/失败后恢复。进入最终 PDF 打开阶段后不可取消。
+  转换进度在首页显示，临时转换文件在正常结束和已捕获的失败后清理。
+- 图片解码像素上限根据设备堆内存调整；缩略图只在列表需要时异步加载。
+  Word 内嵌图片缓存降低上限，增加嵌套深度、表格列跨度、XML 和取消边界保护。
+- 文件名读取移至工作线程；近期文件权限不可持久化时不影响成功打开/导出。
+- 自动化先生成并上传明确标记的 UNVERIFIED APK，再执行 JVM 测试、测试 APK 编译和
+  Android 15 模拟器设备验证。仅当全部验证完成才上传正式命名的 APK。
+
+## GitHub 自动编译
+
+将 ZIP 中 `PaperFlow-Android` 目录**内部**的文件提交至仓库根目录，包括隐藏目录
+`.github/workflows/main.yml` 和 `tools/` 下的检查脚本。若仓库保留外层 PaperFlow-Android
+目录，需将单独提供的 main.yml 放到仓库根目录的 `.github/workflows/main.yml`。
+不要只替换 YAML 而漏传新版源码和工具脚本，也不要同时保留旧版工作流重复触发。
+
+在 Actions 运行 `Build PaperFlow APK v1.17 (full verification)`。结果：
+- `PaperFlow-APK-v1.17`：编译及配置的 JVM、28 项 Android 设备测试全部通过后生成。
+- `PaperFlow-APK-v1.17-UNVERIFIED`：已编译，但不能视为经过设备验证；先行保存用于排错。
+- `PaperFlow-diagnostics-v1.17`：构建日志、测试 XML、模拟器日志和 APK SHA-256。
+
+构建采用 JDK 17、Gradle 8.9、AGP 8.7.3、SDK/Build Tools 35，Android 8.0（API 26）以上为兼容目标。
+模拟器仍使用 API 35，数据分区缩至 2 GiB，并清理无关工具链、限定 Gradle worker 数量。
+工作流没有使用 continue-on-error 隐藏实际测试失败。设备报告必须包含预期六个测试类、至少 28 个不同用例且无失败或跳过。
+
+## 本版实际完成的检查
+
+- 38 个 Java 文件按 Java 17 语言版本进行语法解析。
+- 171,647 次原有独立 Java 断言、7 次在线字体目录/头部/取消检查、
+  4,479 次转换几何、布局策略、取消竞态及 DOCX 安全检查通过。
+- 工作流 YAML、全部 Bash/Python 脚本语法及 Android XML 解析通过。
+- 用合成 XML 分别验证报告完整时放行、失败及缺少报告时拒绝；这是报告判定逻辑测试，
+  不是实际 Android 模拟器测试。
+- 现有 8 个关键 PDF 编辑器、字体、颜色和系统栏核心文件与 V1.16 字节一致。
+- 当前交付环境没有 Android SDK、Gradle 或模拟器，未进行完整 Android 类型检查、
+  APK 编译、真机 UI 渲染或 GitHub 云端执行。不能保证外部服务、依赖下载和设备测试一定成功。
+
+## 已知功能边界
+
+Word 转 PDF 采用免费离线 DOCX 重排，旧版 DOC 和加密 Word 不支持。
+设备字体、复杂表格、多栏、浮动对象、公式、图表、脚注尾注及分节可能不完全一致。
+图片无损档不会再次进行 JPEG 压缩，但超大图片会降采样。
+转换可取消的时间点位于文件复制、段落、表格行、页面和图片之间，单次系统解码或最终打开 PDF 不保证立即中止。
+转换草稿和未导出文档不保证在系统强制结束进程后恢复。
+
+---
+
+## 历史功能与构建说明（以下测试结果为历史记录）
+
+# PaperFlow V1.16 · PDF 全能工作台
+
+本版直接在 V1.15 的完整工程上升级，保留原有 PDF 编辑器、在线字体下载、
+Unicode 字形编码修复、CMYK、图片手势、分页及撤销重做。
+
+## V1.16 新功能与使用方式
+
+- **全新首页**：打开并编辑 PDF、Word 转 PDF、图片转 PDF、最近打开或导出的本地 PDF。
+  编辑界面左上角可返回首页，当前打开文档保留在内存中；打开新文件前会提示未导出的修改。
+- **Word 转 PDF**：通过系统文件选择器读取 DOCX，在本地解析 OOXML，利用 Android 排版和 PDF 画布
+  处理普通段落、字重、字号、颜色、对齐、列表、简单表格、内嵌图片、纸张尺寸、边距、普通页眉页脚文字及显式分页。
+  转换后直接进入 PDF 工作台，点击「导出 PDF」选择保存位置。
+- **图片转 PDF**：支持系统可解码的 JPEG、PNG、WebP 等图片，多选（最多 200 张），继续添加、删除、
+  长按缩略图拖动或箭头排序、90° 旋转、EXIF 方向校正；A4/A5/Letter/原图比例，
+  自动/纵向/横向，三档画质和三档边距。每张图片独立成页并等比居中。
+  大图按安全像素上限解码；无损档不会再次 JPEG 有损压缩，但不承诺原文件字节或任意大图的像素完全保留。
+- **保存与隐私**：转换不依赖服务器、付费 SDK 或账号，无程序添加的水印。
+  文件由 Android 系统文件选择器读取；转换使用应用缓存中的临时文件，正常结束后清理。
+  最近使用仅保留获得持久读取权限的 PDF URI 和名称，最多 8 条；清空不删除原文件。
+  原有在线字体下载仍然需要联网。
+- **限制**：旧版 `.doc`、加密 Word 文件暂不支持，请另存为无密码 `.docx`。
+  DOCX 为免费本地重排转换，不是 Microsoft Word 排版引擎；设备字体近似、分页、复杂分节、多栏、
+  浮动对象、合并/嵌套表格、公式、图表、页眉页脚域、脚注尾注可能有变化或不完整。
+  转换时显示兼容性提示。限制 Word 文件 64 MB、输出 300 页及图片解码大小。
+  生成的 PDF 可浏览、导出和使用通用编辑功能；原文字体是否能保真替换仍取决于实际嵌入字体及 PDF 文本结构。
+  若 Android 进程被系统终止，未保存文档和转换草稿不保证恢复。
+
+## 本版实际验证
+
+- `tools/verify-static.sh`：36 个 Java 文件语法解析通过。
+- 既有平台无关断言：21,603 + 72,010 + 30,012 + 48,022；在线字体目录测试 7 次，全部通过。
+- 新增图片页面几何、采样边界、Unicode XML 解析、外部实体和 ZIP 关系路径限制：2,752 次独立 Java 检查通过。
+- 新增 `ConversionDeviceTest`（图片页序/旋转/像素，DOCX 样式/表格/图片/显式分页，生成 PDF 在编辑器中重开）
+  及更新 `MainActivityStartupTest`（三个首页入口）；GitHub Actions 会同时运行新增测试及原有 CMYK、字体导入设备测试。
+- 当前环境无 Android SDK、Gradle 和模拟器，尚未进行完整 Android 类型检查、APK 编译、设备测试或真机 UI 验证。
+  工作流仍区分 verified 与 UNVERIFIED APK；设备测试失败时查看 diagnostics。
+
+\n# PaperFlow 1.15 · PDF 编辑器（Android 原生工程）
 
 PaperFlow 是一个 Java 原生 Android PDF 编辑器工程，界面为简体中文。
 使用 Android 系统文件选择器和 PDFBox-Android；PDF 在本地处理，不需要网络权限。
@@ -207,10 +305,10 @@ Build Tools 35.0.0、Gradle 8.9。最低系统版本 Android 8.0（API 26）。
    （Windows 使用 `gradlew.bat`）。
 
 6. 调试 APK 的预期路径：
-   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.13（versionCode 14）。
+   `app/build/outputs/apk/debug/app-debug.apk`。新版本号为 1.17（versionCode 18）。
    可通过 Android Studio Run 安装到连接的手机/模拟器，或手动安装调试 APK。
 
-也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.15 (full-font import + CMYK tests)**。
+也可以将本工程放入自己的 GitHub 仓库，在 Actions 中运行 **Build PaperFlow APK v1.17 (full verification)**。
 工程内附 `.github/workflows/main.yml`，配置了 JDK、SDK、Gradle、单元测试和 APK 构建。
 该工作流需要提交到用户自己的 GitHub 仓库后运行；当前未能访问用户仓库，也未执行远程构建。
 

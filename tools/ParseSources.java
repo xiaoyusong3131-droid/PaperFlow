@@ -8,7 +8,7 @@ public class ParseSources {
     DiagnosticCollector<JavaFileObject> diagnostics=new DiagnosticCollector<>();
     try(StandardJavaFileManager fm=compiler.getStandardFileManager(diagnostics,null,null)){
       JavacTask task=(JavacTask)compiler.getTask(null,fm,diagnostics,
-        Arrays.asList("-proc:none","-encoding","UTF-8"),null,
+        Arrays.asList("-proc:none","--release","17","-encoding","UTF-8"),null,
         fm.getJavaFileObjectsFromStrings(Arrays.asList(args)));
       for(Object tree:task.parse()){}
       for(Diagnostic<?> d:diagnostics.getDiagnostics()){
